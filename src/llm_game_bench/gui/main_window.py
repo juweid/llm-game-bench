@@ -1,0 +1,572 @@
+"""PySide6 desktop workbench window for playing and watching agents."""
+
+from __future__ import annotations
+
+import random
+import time
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPlainTextEdit,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from llm_game_bench.benchmark.logger import JSONLRunLogger
+from llm_game_bench.bootstrap import build_default_registry
+from llm_game_bench.core.agent import Agent
+from llm_game_bench.core.game import Game
+from llm_game_bench.core.registry import Registry
+from llm_game_bench.core.runner import apply_turn, build_run_summary, make_run_id
+from llm_game_bench.core.types import AgentResponse, TurnRecord, utc_now_iso
+from llm_game_bench.gui.widgets.board_2048 import KEY_TO_ACTION, Board2048Widget
+from llm_game_bench.gui.worker import AgentMoveWorker
+
+
+def _make_metric_card(title: str, initial: str = "0") -> tuple[QFrame, QLabel]:
+    card = QFrame()
+    card.setObjectName("MetricCard")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(12, 8, 12, 8)
+    layout.setSpacing(2)
+
+    lbl_title = QLabel(title.upper())
+    lbl_title.setObjectName("MetricTitle")
+    lbl_value = QLabel(initial)
+    lbl_value.setObjectName("MetricValue")
+    layout.addWidget(lbl_title)
+    layout.addWidget(lbl_value)
+    return card, lbl_value
+
+
+class WorkbenchWindow(QMainWindow):
+    """Main desktop workbench for llm-game-bench."""
+
+    def __init__(
+        self,
+        *,
+        initial_game: str = "2048",
+        initial_agent: str = "human",
+        initial_seed: int = 42,
+        runs_dir: str | Path = "runs",
+        registry: Registry | None = None,
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle("llm-game-bench — Desktop Workbench")
+        self.resize(1080, 720)
+
+        self._registry = registry or build_default_registry()
+        self._runs_dir = Path(runs_dir)
+        self._game: Game | None = None
+        self._agent: Agent | None = None
+        self._seed: int = initial_seed
+        self._run_id: str = ""
+        self._started_at: str = ""
+        self._turns: list[TurnRecord] = []
+        self._logger: JSONLRunLogger | None = None
+        self._run_finalized: bool = False
+
+        self._generation_id: int = 0
+        self._move_in_flight: bool = False
+        self._active_workers: set[AgentMoveWorker] = set()
+        self._auto_playing: bool = False
+        self._step_pending: bool = False
+        self._human_turn_start: float = time.perf_counter()
+
+        self._step_timer = QTimer(self)
+        self._step_timer.setSingleShot(True)
+        self._step_timer.timeout.connect(self._request_ai_move)
+
+        self._build_ui()
+        self._populate_selectors(initial_game=initial_game, initial_agent=initial_agent)
+        self.seed_spin.setValue(initial_seed)
+        self.start_new_game()
+
+    # ------------------------------------------------------------------ UI setup
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        self.setCentralWidget(root)
+        main_layout = QHBoxLayout(root)
+        main_layout.setContentsMargins(16, 16, 16, 16)
+        main_layout.setSpacing(16)
+
+        # ---- Left Column: Header + Metrics + Board + Shortcuts ----
+        left_col = QVBoxLayout()
+        left_col.setSpacing(12)
+
+        header_row = QHBoxLayout()
+        self.title_label = QLabel("2048")
+        self.title_label.setObjectName("GameTitle")
+        self.status_badge = QLabel("Ready")
+        self.status_badge.setObjectName("StatusBadge")
+        header_row.addWidget(self.title_label)
+        header_row.addStretch(1)
+        header_row.addWidget(self.status_badge)
+        left_col.addLayout(header_row)
+
+        metrics_row = QHBoxLayout()
+        metrics_row.setSpacing(10)
+        c_score, self.score_val = _make_metric_card("Score", "0")
+        c_tile, self.max_tile_val = _make_metric_card("Max Tile", "0")
+        c_turn, self.turn_val = _make_metric_card("Turns", "0")
+        c_lat, self.latency_val = _make_metric_card("Avg Latency", "0.0 ms")
+        for card in (c_score, c_tile, c_turn, c_lat):
+            metrics_row.addWidget(card)
+        left_col.addLayout(metrics_row)
+
+        self.board_widget = Board2048Widget()
+        self.board_widget.move_requested.connect(self._handle_human_move)
+        left_col.addWidget(self.board_widget, stretch=1)
+
+        hint = QLabel(
+            "Human: Arrows / WASD to move  •  AI: Space Play/Pause, N Step  •  R: New Game"
+        )
+        hint.setObjectName("HintLabel")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        left_col.addWidget(hint)
+
+        main_layout.addLayout(left_col, stretch=3)
+
+        # ---- Right Column: Match Config + Playback + Telemetry + Log ----
+        right_col = QVBoxLayout()
+        right_col.setSpacing(12)
+
+        # Match Configuration
+        cfg_box = QGroupBox("Match Setup")
+        cfg_grid = QGridLayout(cfg_box)
+        cfg_grid.setSpacing(8)
+
+        cfg_grid.addWidget(QLabel("Game:"), 0, 0)
+        self.game_combo = QComboBox()
+        self.game_combo.currentIndexChanged.connect(self._on_game_changed)
+        cfg_grid.addWidget(self.game_combo, 0, 1, 1, 2)
+
+        cfg_grid.addWidget(QLabel("Agent:"), 1, 0)
+        self.agent_combo = QComboBox()
+        self.agent_combo.currentIndexChanged.connect(self._on_agent_changed)
+        cfg_grid.addWidget(self.agent_combo, 1, 1, 1, 2)
+
+        self.depth_label = QLabel("Solver Depth:")
+        self.depth_combo = QComboBox()
+        self.depth_combo.addItem("Auto (3–4)", userData=None)
+        self.depth_combo.addItem("2 (Ultra Fast)", userData=2)
+        self.depth_combo.addItem("3 (Fast)", userData=3)
+        self.depth_combo.addItem("4 (Strong)", userData=4)
+        self.depth_combo.addItem("5 (Deep)", userData=5)
+        self.depth_combo.currentIndexChanged.connect(self._on_depth_changed)
+        cfg_grid.addWidget(self.depth_label, 2, 0)
+        cfg_grid.addWidget(self.depth_combo, 2, 1, 1, 2)
+
+        cfg_grid.addWidget(QLabel("Seed:"), 3, 0)
+        self.seed_spin = QSpinBox()
+        self.seed_spin.setRange(0, 999_999_999)
+        cfg_grid.addWidget(self.seed_spin, 3, 1)
+
+        self.rand_seed_btn = QPushButton("Random")
+        self.rand_seed_btn.clicked.connect(self._randomize_seed)
+        cfg_grid.addWidget(self.rand_seed_btn, 3, 2)
+
+        self.save_logs_chk = QCheckBox("Save JSONL logs to runs/")
+        self.save_logs_chk.setChecked(True)
+        cfg_grid.addWidget(self.save_logs_chk, 4, 0, 1, 3)
+
+        self.new_game_btn = QPushButton("New Game")
+        self.new_game_btn.setObjectName("PrimaryButton")
+        self.new_game_btn.clicked.connect(self.start_new_game)
+        cfg_grid.addWidget(self.new_game_btn, 5, 0, 1, 3)
+
+        right_col.addWidget(cfg_box)
+
+        # AI Playback Controls
+        play_box = QGroupBox("Agent Playback")
+        play_layout = QVBoxLayout(play_box)
+        play_layout.setSpacing(8)
+
+        btn_row = QHBoxLayout()
+        self.play_pause_btn = QPushButton("Play")
+        self.play_pause_btn.setObjectName("AccentButton")
+        self.play_pause_btn.clicked.connect(self.toggle_play_pause)
+        self.step_btn = QPushButton("Step")
+        self.step_btn.clicked.connect(self.step_once)
+        btn_row.addWidget(self.play_pause_btn)
+        btn_row.addWidget(self.step_btn)
+        play_layout.addLayout(btn_row)
+
+        speed_row = QHBoxLayout()
+        self.delay_label = QLabel("Move Delay: 120 ms")
+        self.delay_slider = QSlider(Qt.Orientation.Horizontal)
+        self.delay_slider.setRange(0, 1000)
+        self.delay_slider.setSingleStep(20)
+        self.delay_slider.setValue(120)
+        self.delay_slider.valueChanged.connect(
+            lambda v: self.delay_label.setText(f"Move Delay: {v} ms")
+        )
+        speed_row.addWidget(self.delay_label)
+        speed_row.addWidget(self.delay_slider)
+        play_layout.addLayout(speed_row)
+
+        right_col.addWidget(play_box)
+
+        # Telemetry Panel
+        tel_box = QGroupBox("Live Telemetry")
+        tel_grid = QGridLayout(tel_box)
+        tel_grid.setSpacing(6)
+
+        self.tel_last_move = QLabel("—")
+        self.tel_tokens = QLabel("0 in / 0 out")
+        self.tel_invalid = QLabel("0")
+        self.tel_run_dir = QLabel("—")
+        self.tel_run_dir.setWordWrap(True)
+        self.tel_run_dir.setObjectName("MutedLabel")
+
+        tel_grid.addWidget(QLabel("Last Move:"), 0, 0)
+        tel_grid.addWidget(self.tel_last_move, 0, 1)
+        tel_grid.addWidget(QLabel("Tokens:"), 1, 0)
+        tel_grid.addWidget(self.tel_tokens, 1, 1)
+        tel_grid.addWidget(QLabel("Invalid Moves:"), 2, 0)
+        tel_grid.addWidget(self.tel_invalid, 2, 1)
+        tel_grid.addWidget(QLabel("Log Path:"), 3, 0)
+        tel_grid.addWidget(self.tel_run_dir, 3, 1)
+
+        right_col.addWidget(tel_box)
+
+        # Turn & Reasoning Log
+        log_box = QGroupBox("Turn & Agent Reasoning Log")
+        log_layout = QVBoxLayout(log_box)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(400)
+        self.log_view.setObjectName("LogView")
+        log_layout.addWidget(self.log_view)
+        right_col.addWidget(log_box, stretch=1)
+
+        main_layout.addLayout(right_col, stretch=2)
+
+    def _populate_selectors(self, *, initial_game: str, initial_agent: str) -> None:
+        self.game_combo.blockSignals(True)
+        self.game_combo.clear()
+        for spec in self._registry.list_games():
+            self.game_combo.addItem(spec.display_name, userData=spec.name)
+        idx = self.game_combo.findData(initial_game)
+        if idx >= 0:
+            self.game_combo.setCurrentIndex(idx)
+        self.game_combo.blockSignals(False)
+
+        self._refresh_agents_for_game(preferred_agent=initial_agent)
+
+    def _refresh_agents_for_game(self, preferred_agent: str | None = None) -> None:
+        game_name = self.game_combo.currentData()
+        self.agent_combo.blockSignals(True)
+        self.agent_combo.clear()
+        for spec in self._registry.list_agents(game_name):
+            self.agent_combo.addItem(spec.display_name, userData=spec.name)
+        if preferred_agent is not None:
+            idx = self.agent_combo.findData(preferred_agent)
+            if idx >= 0:
+                self.agent_combo.setCurrentIndex(idx)
+        self.agent_combo.blockSignals(False)
+
+    # ------------------------------------------------------------------ Match lifecycle
+
+    def _on_game_changed(self) -> None:
+        self._refresh_agents_for_game()
+        self.start_new_game()
+
+    def _on_agent_changed(self) -> None:
+        self.start_new_game()
+
+    def _on_depth_changed(self) -> None:
+        if self._agent is not None and hasattr(self._agent, "fixed_depth"):
+            self._agent.fixed_depth = self.depth_combo.currentData()
+
+    def _randomize_seed(self) -> None:
+        self.seed_spin.setValue(random.randint(0, 999_999))
+        self.start_new_game()
+
+    def _stop_ai(self) -> None:
+        self._auto_playing = False
+        self._step_pending = False
+        self._step_timer.stop()
+        self.play_pause_btn.setText("Play")
+
+    def _close_logger(self) -> None:
+        if self._logger is not None:
+            self._logger.close()
+            self._logger = None
+
+    def start_new_game(self) -> None:
+        self._stop_ai()
+        self._close_logger()
+        self._generation_id += 1
+        self._move_in_flight = False
+
+        game_name = self.game_combo.currentData() or "2048"
+        agent_name = self.agent_combo.currentData() or "human"
+        self._seed = self.seed_spin.value()
+
+        self._game = self._registry.create_game(game_name)
+        agent_kwargs = {}
+        if agent_name == "expectimax-2048":
+            agent_kwargs["depth"] = self.depth_combo.currentData()
+        self._agent = self._registry.create_agent(agent_name, **agent_kwargs)
+        state = self._game.reset(seed=self._seed)
+        self._agent.on_game_start(self._game.name, self._seed)
+
+        is_expectimax = agent_name == "expectimax-2048"
+        self.depth_label.setVisible(is_expectimax)
+        self.depth_combo.setVisible(is_expectimax)
+
+        self._run_id = make_run_id(self._game.name, self._agent.name, self._seed)
+        self._started_at = utc_now_iso()
+        self._turns = []
+        self._run_finalized = False
+        self._human_turn_start = time.perf_counter()
+
+        if self.save_logs_chk.isChecked():
+            self._logger = JSONLRunLogger(self._runs_dir)
+            self._logger.start_run(self._run_id, self._game.name, self._agent.name, self._seed)
+            self.tel_run_dir.setText(str(self._logger.run_dir))
+        else:
+            self._logger = None
+            self.tel_run_dir.setText("Logging disabled")
+
+        self.title_label.setText(f"{self._game.display_name} — {self._agent.display_name}")
+        self.log_view.clear()
+        self.log_view.appendPlainText(
+            f"Started {self._game.name} | agent={self._agent.name} | seed={self._seed}"
+        )
+
+        is_human = self._agent.is_human
+        self.play_pause_btn.setEnabled(not is_human)
+        self.step_btn.setEnabled(not is_human)
+        self.delay_slider.setEnabled(not is_human)
+
+        self.tel_last_move.setText("—")
+        self.tel_tokens.setText("0 in / 0 out")
+        self.tel_invalid.setText("0")
+        self._set_status("Your Turn (Arrows / WASD)" if is_human else "Paused (Press Play or Step)")
+        self._update_display(state)
+        self.board_widget.setFocus()
+
+    def _set_status(self, text: str) -> None:
+        self.status_badge.setText(text)
+
+    def _update_display(self, state) -> None:
+        self.board_widget.set_state(state)
+        self.score_val.setText(f"{state.score:,}")
+        self.max_tile_val.setText(str(state.metadata.get("max_tile", 0)))
+        self.turn_val.setText(str(state.turn))
+        if self._turns:
+            avg_ms = sum(t.latency_ms for t in self._turns) / len(self._turns)
+            self.latency_val.setText(f"{avg_ms:.1f} ms")
+        else:
+            self.latency_val.setText("0.0 ms")
+
+        in_tok = sum(t.input_tokens for t in self._turns)
+        out_tok = sum(t.output_tokens for t in self._turns)
+        inv = sum(t.invalid_attempts for t in self._turns)
+        self.tel_tokens.setText(f"{in_tok:,} in / {out_tok:,} out")
+        self.tel_invalid.setText(str(inv))
+
+    def _finalize_run(self, *, forfeited: bool = False) -> None:
+        if self._run_finalized or self._game is None or self._agent is None:
+            return
+        self._run_finalized = True
+        self._stop_ai()
+
+        summary = build_run_summary(
+            run_id=self._run_id,
+            game=self._game,
+            agent=self._agent,
+            seed=self._seed,
+            started_at=self._started_at,
+            turns=self._turns,
+            forfeited=forfeited,
+        )
+        self._agent.on_game_end(summary)
+        if self._logger is not None:
+            self._logger.finish_run(summary)
+
+        max_tile = summary.game_metrics.get("max_tile", 0)
+        status = "2048 Reached — Done" if summary.won else ("Forfeited" if forfeited else "Game Over")
+        self._set_status(status)
+        self.log_view.appendPlainText(
+            f"=== {status} | Final Score: {summary.final_score:,} | "
+            f"Max Tile: {max_tile} | Turns: {summary.total_turns} | "
+            f"Avg: {summary.avg_latency_ms:.2f} ms ==="
+        )
+
+    def _apply_agent_response(self, response: AgentResponse) -> None:
+        if self._game is None or self._game.is_over():
+            return
+
+        record, after_state = apply_turn(
+            self._game,
+            response,
+            turn_number=len(self._turns) + 1,
+            seed=self._seed,
+        )
+        self._turns.append(record)
+        if self._logger is not None:
+            self._logger.log_turn(record)
+
+        if record.forfeit:
+            self._update_display(after_state)
+            self._finalize_run(forfeited=True)
+            return
+
+        self.tel_last_move.setText(f"{record.action} ({record.latency_ms:.1f} ms)")
+        reason_part = f" | {record.reasoning}" if record.reasoning else ""
+        self.log_view.appendPlainText(
+            f"#{record.turn:04d} {record.action or '':5s} +{int(record.reward):<4d} "
+            f"score={record.score:<6d} tile={after_state.metadata.get('max_tile', 0):<4d} "
+            f"{record.latency_ms:5.1f}ms{reason_part}"
+        )
+
+        self._update_display(after_state)
+        if record.is_over:
+            self._finalize_run(forfeited=False)
+        elif after_state.won:
+            self._set_status("2048 Reached! Continuing...")
+
+    # ------------------------------------------------------------------ Human & AI control
+
+    def _handle_human_move(self, action: str) -> None:
+        if self._game is None or self._agent is None or not self._agent.is_human:
+            return
+        if self._game.is_over():
+            return
+        if action not in self._game.legal_actions():
+            self._set_status(f"Illegal Move: {action}")
+            return
+        latency_ms = (time.perf_counter() - self._human_turn_start) * 1000.0
+        self._human_turn_start = time.perf_counter()
+        self._set_status("Your Turn (Arrows / WASD)")
+        self._apply_agent_response(AgentResponse(action=action, latency_ms=round(latency_ms, 3)))
+
+    def toggle_play_pause(self) -> None:
+        if self._game is None or self._agent is None or self._agent.is_human:
+            return
+        if self._game.is_over():
+            self.start_new_game()
+        if self._auto_playing:
+            self._stop_ai()
+            self._set_status("Paused")
+        else:
+            self._auto_playing = True
+            self.play_pause_btn.setText("Pause")
+            self._set_status("Thinking...")
+            if not self._move_in_flight:
+                self._request_ai_move()
+
+    def step_once(self) -> None:
+        if self._game is None or self._agent is None or self._agent.is_human:
+            return
+        if self._game.is_over():
+            return
+        if self._move_in_flight:
+            return
+        self._auto_playing = False
+        self.play_pause_btn.setText("Play")
+        self._step_pending = True
+        self._set_status("Thinking...")
+        self._request_ai_move()
+
+    def _cleanup_worker(self, worker: AgentMoveWorker) -> None:
+        self._active_workers.discard(worker)
+        worker.deleteLater()
+
+    def _request_ai_move(self) -> None:
+        if self._game is None or self._agent is None or self._agent.is_human:
+            return
+        if self._game.is_over():
+            self._finalize_run(forfeited=False)
+            return
+        if self._move_in_flight:
+            return
+
+        self._move_in_flight = True
+        self._set_status("Thinking...")
+        worker = AgentMoveWorker(
+            generation_id=self._generation_id,
+            agent=self._agent,
+            game_snapshot=self._game.clone(),
+            parent=None,
+        )
+        self._active_workers.add(worker)
+        worker.move_ready.connect(self._on_worker_move_ready)
+        worker.worker_failed.connect(self._on_worker_failed)
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
+        worker.start()
+
+    def _on_worker_move_ready(self, generation_id: int, response: AgentResponse) -> None:
+        if generation_id != self._generation_id:
+            return
+        self._move_in_flight = False
+        self._apply_agent_response(response)
+        self._step_pending = False
+
+        if self._game is not None and not self._game.is_over():
+            if self._auto_playing:
+                delay = self.delay_slider.value()
+                self._set_status("Running...")
+                # Always schedule via QTimer (even at 0 ms) so Qt processes repaints
+                # cleanly and never races with the retiring QThread's isRunning() state.
+                self._step_timer.start(max(0, delay))
+            else:
+                self._set_status("Paused")
+
+    def _on_worker_failed(self, generation_id: int, error_message: str) -> None:
+        if generation_id != self._generation_id:
+            return
+        self._move_in_flight = False
+        self._stop_ai()
+        self._set_status("Agent Error")
+        self.log_view.appendPlainText(f"[ERROR] {error_message}")
+
+    # ------------------------------------------------------------------ Keyboard shortcuts
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        if key == Qt.Key.Key_R:
+            self.start_new_game()
+            event.accept()
+            return
+        if key == Qt.Key.Key_Space and self._agent and not self._agent.is_human:
+            self.toggle_play_pause()
+            event.accept()
+            return
+        if key == Qt.Key.Key_N and self._agent and not self._agent.is_human:
+            self.step_once()
+            event.accept()
+            return
+        action = KEY_TO_ACTION.get(key)
+        if action is not None and self._agent and self._agent.is_human:
+            self._handle_human_move(action)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:
+        self._stop_ai()
+        self._generation_id += 1
+        self._move_in_flight = False
+        for worker in list(self._active_workers):
+            if worker.isRunning():
+                worker.wait(1500)
+        self._close_logger()
+        super().closeEvent(event)

@@ -1,0 +1,70 @@
+"""Headless offscreen smoke & regression tests for the PySide6 WorkbenchWindow."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from llm_game_bench.gui.main_window import WorkbenchWindow
+
+
+def _wait_until(app: QApplication, predicate, timeout_s: float = 5.0) -> bool:
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+def test_workbench_window_human_and_step(tmp_path: Path):
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="human",
+        initial_seed=42,
+        runs_dir=tmp_path,
+    )
+    assert win._game is not None
+    legal = win._game.legal_actions()
+    assert legal
+
+    # Simulate a human move
+    win._handle_human_move(legal[0])
+    assert win._game.turn == 1
+
+    # Switch to Heuristic solver and verify single step runs cleanly
+    idx = win.agent_combo.findData("heuristic-2048")
+    assert idx >= 0
+    win.agent_combo.setCurrentIndex(idx)
+    win.step_once()
+    assert _wait_until(app, lambda: win._game is not None and win._game.turn == 1)
+
+    win.close()
+
+
+def test_zero_delay_autoplay_does_not_stall(tmp_path: Path):
+    """Regression test: delay=0 auto-play must never stall on QThread.isRunning()."""
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="expectimax-2048",
+        initial_seed=42,
+        runs_dir=tmp_path,
+    )
+    win.save_logs_chk.setChecked(False)
+    win.delay_slider.setValue(0)
+    win.toggle_play_pause()
+
+    assert _wait_until(
+        app,
+        lambda: win._game is not None and win._game.turn >= 15,
+        timeout_s=5.0,
+    )
+    win.close()
