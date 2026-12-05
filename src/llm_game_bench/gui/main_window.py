@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
@@ -23,6 +24,12 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QVBoxLayout,
     QWidget,
+)
+
+from llm_game_bench.agents.llm.config import (
+    default_decision_model,
+    load_decision_presets,
+    parse_agent_spec,
 )
 
 from llm_game_bench.benchmark.logger import JSONLRunLogger
@@ -61,6 +68,7 @@ class WorkbenchWindow(QMainWindow):
         initial_game: str = "2048",
         initial_agent: str = "human",
         initial_seed: int = 42,
+        initial_model: str | None = None,
         runs_dir: str | Path = "runs",
         registry: Registry | None = None,
     ) -> None:
@@ -91,7 +99,11 @@ class WorkbenchWindow(QMainWindow):
         self._step_timer.timeout.connect(self._request_ai_move)
 
         self._build_ui()
-        self._populate_selectors(initial_game=initial_game, initial_agent=initial_agent)
+        self._populate_selectors(
+            initial_game=initial_game,
+            initial_agent=initial_agent,
+            initial_model=initial_model,
+        )
         self.seed_spin.setValue(initial_seed)
         self.start_new_game()
 
@@ -171,23 +183,54 @@ class WorkbenchWindow(QMainWindow):
         cfg_grid.addWidget(self.depth_label, 2, 0)
         cfg_grid.addWidget(self.depth_combo, 2, 1, 1, 2)
 
-        cfg_grid.addWidget(QLabel("Seed:"), 3, 0)
+        # Decision Agent controls (shown only when "decision" is selected)
+        self.model_label = QLabel("Model:")
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        self.model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.model_combo.activated.connect(self._on_decision_config_changed)
+        if self.model_combo.lineEdit() is not None:
+            self.model_combo.lineEdit().setPlaceholderText("e.g. gemini/gemini-decision-1")
+            self.model_combo.lineEdit().editingFinished.connect(
+                self._on_decision_model_edited
+            )
+        cfg_grid.addWidget(self.model_label, 3, 0)
+        cfg_grid.addWidget(self.model_combo, 3, 1, 1, 2)
+
+        self.action_space_label = QLabel("Actions:")
+        self.action_space_combo = QComboBox()
+        self.action_space_combo.addItem("Legal Only", userData="legal")
+        self.action_space_combo.addItem("All 4 Moves", userData="all")
+        self.action_space_combo.currentIndexChanged.connect(self._on_decision_config_changed)
+        cfg_grid.addWidget(self.action_space_label, 4, 0)
+        cfg_grid.addWidget(self.action_space_combo, 4, 1, 1, 2)
+
+        self.invalid_policy_label = QLabel("On Invalid:")
+        self.invalid_policy_combo = QComboBox()
+        self.invalid_policy_combo.addItem("Forfeit", userData="forfeit")
+        self.invalid_policy_combo.addItem("Prob Fallback", userData="prob_fallback")
+        self.invalid_policy_combo.addItem("Random Fallback", userData="random_fallback")
+        self.invalid_policy_combo.currentIndexChanged.connect(self._on_decision_config_changed)
+        cfg_grid.addWidget(self.invalid_policy_label, 5, 0)
+        cfg_grid.addWidget(self.invalid_policy_combo, 5, 1, 1, 2)
+
+        cfg_grid.addWidget(QLabel("Seed:"), 6, 0)
         self.seed_spin = QSpinBox()
         self.seed_spin.setRange(0, 999_999_999)
-        cfg_grid.addWidget(self.seed_spin, 3, 1)
+        cfg_grid.addWidget(self.seed_spin, 6, 1)
 
         self.rand_seed_btn = QPushButton("Random")
         self.rand_seed_btn.clicked.connect(self._randomize_seed)
-        cfg_grid.addWidget(self.rand_seed_btn, 3, 2)
+        cfg_grid.addWidget(self.rand_seed_btn, 6, 2)
 
         self.save_logs_chk = QCheckBox("Save JSONL logs to runs/")
         self.save_logs_chk.setChecked(True)
-        cfg_grid.addWidget(self.save_logs_chk, 4, 0, 1, 3)
+        cfg_grid.addWidget(self.save_logs_chk, 7, 0, 1, 3)
 
         self.new_game_btn = QPushButton("New Game")
         self.new_game_btn.setObjectName("PrimaryButton")
         self.new_game_btn.clicked.connect(self.start_new_game)
-        cfg_grid.addWidget(self.new_game_btn, 5, 0, 1, 3)
+        cfg_grid.addWidget(self.new_game_btn, 8, 0, 1, 3)
 
         right_col.addWidget(cfg_box)
 
@@ -256,7 +299,13 @@ class WorkbenchWindow(QMainWindow):
 
         main_layout.addLayout(right_col, stretch=2)
 
-    def _populate_selectors(self, *, initial_game: str, initial_agent: str) -> None:
+    def _populate_selectors(
+        self,
+        *,
+        initial_game: str,
+        initial_agent: str,
+        initial_model: str | None = None,
+    ) -> None:
         self.game_combo.blockSignals(True)
         self.game_combo.clear()
         for spec in self._registry.list_games():
@@ -266,13 +315,39 @@ class WorkbenchWindow(QMainWindow):
             self.game_combo.setCurrentIndex(idx)
         self.game_combo.blockSignals(False)
 
-        self._refresh_agents_for_game(preferred_agent=initial_agent)
+        # Populate Decision Model presets + optional CLI model override
+        resolved_agent, parsed_kwargs = parse_agent_spec(initial_agent)
+        selected_model = initial_model or parsed_kwargs.get("model")
+        presets = load_decision_presets()
+        if resolved_agent != "decision":
+            for preset in presets:
+                if preset.alias == resolved_agent:
+                    resolved_agent = "decision"
+                    selected_model = selected_model or preset.model
+                    break
+
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        seen_models: list[str] = []
+        for preset in presets:
+            if preset.model not in seen_models:
+                self.model_combo.addItem(preset.model, userData=preset.model)
+                seen_models.append(preset.model)
+        if selected_model:
+            if selected_model not in seen_models:
+                self.model_combo.addItem(selected_model, userData=selected_model)
+            self.model_combo.setCurrentText(selected_model)
+        elif seen_models:
+            self.model_combo.setCurrentText(default_decision_model())
+        self.model_combo.blockSignals(False)
+
+        self._refresh_agents_for_game(preferred_agent=resolved_agent)
 
     def _refresh_agents_for_game(self, preferred_agent: str | None = None) -> None:
         game_name = self.game_combo.currentData()
         self.agent_combo.blockSignals(True)
         self.agent_combo.clear()
-        for spec in self._registry.list_agents(game_name):
+        for spec in self._registry.list_agents(game_name, include_presets=False):
             self.agent_combo.addItem(spec.display_name, userData=spec.name)
         if preferred_agent is not None:
             idx = self.agent_combo.findData(preferred_agent)
@@ -292,6 +367,17 @@ class WorkbenchWindow(QMainWindow):
     def _on_depth_changed(self) -> None:
         if self._agent is not None and hasattr(self._agent, "fixed_depth"):
             self._agent.fixed_depth = self.depth_combo.currentData()
+
+    def _on_decision_config_changed(self) -> None:
+        if self.agent_combo.currentData() == "decision":
+            self.start_new_game()
+
+    def _on_decision_model_edited(self) -> None:
+        if self.agent_combo.currentData() != "decision" or self._agent is None:
+            return
+        new_model = self.model_combo.currentText().strip()
+        if new_model and new_model != self._agent.model_name:
+            self.start_new_game()
 
     def _randomize_seed(self) -> None:
         self.seed_spin.setValue(random.randint(0, 999_999))
@@ -322,6 +408,13 @@ class WorkbenchWindow(QMainWindow):
         agent_kwargs = {}
         if agent_name == "expectimax-2048":
             agent_kwargs["depth"] = self.depth_combo.currentData()
+        elif agent_name == "decision":
+            model_text = self.model_combo.currentText().strip() or default_decision_model()
+            agent_kwargs["model"] = model_text
+            agent_kwargs["action_space"] = self.action_space_combo.currentData() or "legal"
+            agent_kwargs["on_invalid_exhausted"] = (
+                self.invalid_policy_combo.currentData() or "forfeit"
+            )
         self._agent = self._registry.create_agent(agent_name, **agent_kwargs)
         state = self._game.reset(seed=self._seed)
         self._agent.on_game_start(self._game.name, self._seed)
@@ -330,7 +423,23 @@ class WorkbenchWindow(QMainWindow):
         self.depth_label.setVisible(is_expectimax)
         self.depth_combo.setVisible(is_expectimax)
 
-        self._run_id = make_run_id(self._game.name, self._agent.name, self._seed)
+        is_decision = agent_name == "decision"
+        for widget in (
+            self.model_label,
+            self.model_combo,
+            self.action_space_label,
+            self.action_space_combo,
+            self.invalid_policy_label,
+            self.invalid_policy_combo,
+        ):
+            widget.setVisible(is_decision)
+
+        self._run_id = make_run_id(
+            self._game.name,
+            self._agent.name,
+            self._seed,
+            model_name=self._agent.model_name,
+        )
         self._started_at = utc_now_iso()
         self._turns = []
         self._run_finalized = False
@@ -346,8 +455,9 @@ class WorkbenchWindow(QMainWindow):
 
         self.title_label.setText(f"{self._game.display_name} — {self._agent.display_name}")
         self.log_view.clear()
+        model_part = f" | model={self._agent.model_name}" if self._agent.model_name else ""
         self.log_view.appendPlainText(
-            f"Started {self._game.name} | agent={self._agent.name} | seed={self._seed}"
+            f"Started {self._game.name} | agent={self._agent.name}{model_part} | seed={self._seed}"
         )
 
         is_human = self._agent.is_human
@@ -541,6 +651,9 @@ class WorkbenchWindow(QMainWindow):
     # ------------------------------------------------------------------ Keyboard shortcuts
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if isinstance(self.focusWidget(), (QLineEdit, QSpinBox)):
+            super().keyPressEvent(event)
+            return
         key = event.key()
         if key == Qt.Key.Key_R:
             self.start_new_game()

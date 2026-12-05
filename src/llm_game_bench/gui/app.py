@@ -63,12 +63,16 @@ QGroupBox::title {
     left: 10px;
     padding: 0 4px;
 }
-QComboBox, QSpinBox {
+QComboBox, QSpinBox, QLineEdit {
     background-color: #1E293B;
     border: 1px solid #334155;
     border-radius: 6px;
     padding: 5px 8px;
     color: #F8FAFC;
+}
+QComboBox QLineEdit {
+    border: none;
+    padding: 0px;
 }
 QPushButton {
     background-color: #1E293B;
@@ -115,6 +119,7 @@ def launch_gui(
     game_name: str = "2048",
     agent_name: str = "human",
     seed: int = 42,
+    model: str | None = None,
     runs_dir: str | Path = "runs",
     registry: Registry | None = None,
 ) -> int:
@@ -125,6 +130,7 @@ def launch_gui(
         initial_game=game_name,
         initial_agent=agent_name,
         initial_seed=seed,
+        initial_model=model,
         runs_dir=runs_dir,
         registry=registry,
     )

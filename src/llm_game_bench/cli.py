@@ -6,6 +6,7 @@ import argparse
 import sys
 from typing import Any
 
+from llm_game_bench.agents.llm.config import parse_agent_spec
 from llm_game_bench.benchmark import format_summary_table, run_benchmark_suite
 from llm_game_bench.bootstrap import build_default_registry
 from llm_game_bench.core.registry import Registry
@@ -15,11 +16,30 @@ def _cmd_list(reg: Registry) -> int:
     print("Registered Games:")
     for g in reg.list_games():
         print(f"  - {g.name:18s} {g.display_name} — {g.description}")
+
     print("\nRegistered Agents:")
-    for a in reg.list_agents():
+    for a in reg.list_agents(include_presets=False):
         compat = ", ".join(a.compatible_games) if a.compatible_games else "all games"
         print(f"  - {a.name:18s} {a.display_name} [{compat}] — {a.description}")
+
+    presets = [a for a in reg.list_agents(include_presets=True) if a.is_preset]
+    if presets:
+        print("\nDecision Model Presets (configured via built-ins + BIFROST_DECISION_MODELS):")
+        for p in presets:
+            print(f"  - {p.name:18s} {p.display_name} — {p.description}")
+        print("\nTip: You can also benchmark any ad-hoc Bifrost model with `decision:<model>`, e.g.:")
+        print("     llm-game-bench bench --agents decision:gemini/gemini-decision-1 --seeds 1 --max-turns 10")
     return 0
+
+
+def _is_decision_agent(spec_name: str, reg: Registry) -> bool:
+    if spec_name == "decision":
+        return True
+    try:
+        spec = reg.get_agent_spec(spec_name)
+    except KeyError:
+        return False
+    return spec.is_preset and spec.name.startswith("decision")
 
 
 def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
@@ -28,6 +48,16 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
     if args.expectimax_depth is not None:
         agent_kwargs["expectimax-2048"] = {"depth": args.expectimax_depth}
 
+    decision_opts: dict[str, Any] = {
+        "action_space": args.action_space,
+        "on_invalid_exhausted": args.invalid_policy,
+        "max_retries": args.max_retries,
+    }
+    for raw_spec in args.agents:
+        base_name, _ = parse_agent_spec(raw_spec)
+        if _is_decision_agent(base_name, reg):
+            agent_kwargs[base_name] = dict(decision_opts)
+
     print(
         f"Running benchmark | game={args.game} | agents={args.agents} | "
         f"seeds={seeds} | save_logs={not args.no_logs}"
@@ -35,10 +65,13 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
 
     def _on_done(summary):
         max_tile = summary.game_metrics.get("max_tile", "-")
+        label = f"{summary.agent} ({summary.model})" if summary.model else summary.agent
+        tokens = summary.total_input_tokens + summary.total_output_tokens
+        tok_part = f" | tok={tokens:,}" if tokens > 0 else ""
         print(
-            f"  [{summary.agent:16s} | seed={summary.seed}] "
+            f"  [{label:30s} | seed={summary.seed}] "
             f"score={summary.final_score:6,} | max_tile={max_tile!s:4s} | "
-            f"turns={summary.total_turns:4d} | avg={summary.avg_latency_ms:6.2f}ms"
+            f"turns={summary.total_turns:4d} | avg={summary.avg_latency_ms:6.2f}ms{tok_part}"
         )
 
     _, aggregates = run_benchmark_suite(
@@ -64,6 +97,7 @@ def _cmd_gui(args: argparse.Namespace, reg: Registry) -> int:
         game_name=args.game,
         agent_name=args.agent,
         seed=args.seed,
+        model=args.model,
         runs_dir=args.output_dir,
         registry=reg,
     )
@@ -79,6 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     gui_p = sub.add_parser("gui", help="Launch the PySide6 desktop workbench (default).")
     gui_p.add_argument("--game", default="2048", help="Initial game name (default: 2048).")
     gui_p.add_argument("--agent", default="human", help="Initial agent name (default: human).")
+    gui_p.add_argument("--model", default=None, help="Initial Bifrost model for the Decision Agent.")
     gui_p.add_argument("--seed", type=int, default=42, help="Initial RNG seed (default: 42).")
     gui_p.add_argument("--output-dir", default="runs", help="Directory for JSONL logs.")
 
@@ -88,7 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--agents",
         nargs="+",
         default=["random", "heuristic-2048", "expectimax-2048"],
-        help="Agent names to benchmark.",
+        help=(
+            "Agent names, presets (e.g. decision-gemini), or parameterized specs "
+            "(e.g. decision:azure/gpt-6-luna)."
+        ),
     )
     bench_p.add_argument("--seeds", type=int, default=3, help="Number of seeds 0..N-1 (default: 3).")
     bench_p.add_argument("--seed-list", type=int, nargs="+", default=None, help="Explicit seed list.")
@@ -99,10 +137,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional fixed depth for expectimax-2048 (default: adaptive 3-4).",
     )
+    bench_p.add_argument(
+        "--action-space",
+        choices=["legal", "all"],
+        default="legal",
+        help="Candidate actions sent to Decision Agents: 'legal' (default) or 'all'.",
+    )
+    bench_p.add_argument(
+        "--invalid-policy",
+        choices=["forfeit", "random_fallback", "prob_fallback"],
+        default="forfeit",
+        help="Fallback behavior when a Decision Agent exhausts retries on illegal moves.",
+    )
+    bench_p.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Max corrective retries on illegal/refused decision answers (default: 3).",
+    )
     bench_p.add_argument("--output-dir", default="runs", help="Directory for JSONL logs.")
     bench_p.add_argument("--no-logs", action="store_true", help="Disable writing runs/ JSONL files.")
 
-    sub.add_parser("list", help="List all registered games and agents.")
+    sub.add_parser("list", help="List all registered games, agents, and decision presets.")
     return parser
 
 

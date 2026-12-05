@@ -28,6 +28,24 @@ uv run llm-game-bench gui --agent expectimax-2048 --seed 42
 uv run llm-game-bench bench --game 2048 --agents random heuristic-2048 expectimax-2048 --seeds 3 --expectimax-depth 3
 ```
 
+### Decision Model Agents (via Bifrost `/v1/decisions`)
+
+Install the OpenAI SDK extra and configure `.env` from `.env.example`:
+
+```powershell
+uv sync --extra llm-openai
+```
+
+Run a bounded live benchmark comparing decision models (via presets or `decision:<model>`):
+
+```powershell
+uv run llm-game-bench bench --agents decision-gemini decision:azure/gpt-6-luna --seeds 1 --max-turns 15
+# Watch a decision model play live in the GUI:
+uv run llm-game-bench gui --agent decision --model gemini/gemini-decision-1 --seed 42
+```
+
+Add custom model presets in `.env` via `BIFROST_DECISION_MODELS` (e.g. `decision-gemini=gemini/gemini-decision-1,decision-luna=azure/gpt-6-luna`).
+
 ### List Registered Games & Agents
 
 ```powershell
@@ -43,7 +61,7 @@ uv run pytest
 ## Project Layout
 
 - `src/llm_game_bench/core/` — Game-agnostic contracts (`Game`, `Agent`, `Registry`, `MatchRunner`, Pydantic telemetry types)
-- `src/llm_game_bench/games/game_2048/` — Pure 4x4 2048 engine + 64-bit bitboard heuristics
-- `src/llm_game_bench/agents/` — `HumanAgent`, `RandomAgent`, `Heuristic2048Agent`, `Expectimax2048Agent` (Stage 2 LLM agents live under `agents/llm/`)
+- `src/llm_game_bench/games/game_2048/` — Pure 4x4 2048 engine, 64-bit bitboard heuristics, and System-1 decision prompts
+- `src/llm_game_bench/agents/` — `HumanAgent`, `RandomAgent`, `Heuristic2048Agent`, `Expectimax2048Agent`, and `DecisionAgent` (`agents/llm/`)
 - `src/llm_game_bench/benchmark/` — JSONL per-turn logger (`runs/<run_id>/events.jsonl` + `summary.json`) & metric aggregation
 - `src/llm_game_bench/gui/` — PySide6 desktop workbench (`WorkbenchWindow`, custom `Board2048Widget`, non-blocking `QThread` worker)

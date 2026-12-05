@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import random
 
+from pydantic import JsonValue
+
 from llm_game_bench.core.game import Game
 from llm_game_bench.core.types import GameState, MetricValue, StepResult
 
@@ -252,17 +254,22 @@ class Game2048(Game[Board]):
             },
         )
 
-    def format_observation(self, mode: str = "text") -> str:
+    def format_observation(
+        self,
+        mode: str = "text",
+        *,
+        include_legal_actions: bool = True,
+    ) -> str:
         if mode == "json":
-            return json.dumps(
-                {
-                    "board": self._board,
-                    "score": self._score,
-                    "turn": self._turn,
-                    "max_tile": self.max_tile(),
-                    "legal_actions": self.legal_actions(),
-                }
-            )
+            payload: dict[str, JsonValue] = {
+                "board": self._board,
+                "score": self._score,
+                "turn": self._turn,
+                "max_tile": self.max_tile(),
+            }
+            if include_legal_actions:
+                payload["legal_actions"] = self.legal_actions()
+            return json.dumps(payload)
         width = max(4, len(str(self.max_tile())))
         sep = "+" + "+".join(["-" * (width + 2)] * self.size) + "+"
         lines = [sep]
@@ -275,7 +282,8 @@ class Game2048(Game[Board]):
         lines.append(
             f"Score: {self._score} | Turn: {self._turn} | Max Tile: {self.max_tile()}"
         )
-        lines.append(f"Legal Actions: {', '.join(self.legal_actions())}")
+        if include_legal_actions:
+            lines.append(f"Legal Actions: {', '.join(self.legal_actions())}")
         return "\n".join(lines)
 
     def clone(self) -> Game2048:

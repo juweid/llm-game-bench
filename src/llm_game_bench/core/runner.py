@@ -24,10 +24,20 @@ class RunLoggerProtocol(Protocol):
     def finish_run(self, summary: RunSummary) -> None: ...
 
 
-def make_run_id(game_name: str, agent_name: str, seed: int | None) -> str:
+def make_run_id(
+    game_name: str,
+    agent_name: str,
+    seed: int | None,
+    *,
+    model_name: str | None = None,
+) -> str:
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")[:19]
     seed_part = f"seed{seed}" if seed is not None else "rand"
     safe_agent = agent_name.replace("/", "_").replace(":", "_").replace(" ", "_")
+    if model_name:
+        short_model = model_name.split("/")[-1].replace(":", "_").replace(" ", "_")
+        if short_model and short_model not in safe_agent:
+            safe_agent = f"{safe_agent}_{short_model}"
     return f"{ts}_{game_name}_{safe_agent}_{seed_part}"
 
 
@@ -149,7 +159,12 @@ class MatchRunner:
     def run(self, game: Game, agent: Agent, seed: int | None = None) -> RunSummary:
         started_at = utc_now_iso()
         game.reset(seed=seed)
-        run_id = make_run_id(game.name, agent.name, seed)
+        run_id = make_run_id(
+            game.name,
+            agent.name,
+            seed,
+            model_name=agent.model_name,
+        )
 
         if self.logger is not None:
             self.logger.start_run(run_id, game.name, agent.name, seed)

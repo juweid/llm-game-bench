@@ -46,7 +46,12 @@ class Game[BoardT = JsonValue](ABC):
         """Return game-specific metrics (e.g. max_tile, empty_cells for 2048)."""
 
     @abstractmethod
-    def format_observation(self, mode: str = "text") -> str:
+    def format_observation(
+        self,
+        mode: str = "text",
+        *,
+        include_legal_actions: bool = True,
+    ) -> str:
         """Format the current state for display or LLM prompting."""
 
     @abstractmethod

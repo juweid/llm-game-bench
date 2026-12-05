@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from llm_game_bench.agents import (
+    DecisionAgent,
     Expectimax2048Agent,
     Heuristic2048Agent,
     HumanAgent,
     RandomAgent,
 )
+from llm_game_bench.agents.llm.config import load_decision_presets
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
 from llm_game_bench.games import Game2048
 
@@ -64,5 +68,35 @@ def build_default_registry() -> Registry:
             description="Depth-limited Expectimax search with probability pruning and transposition caching.",
         )
     )
+    reg.register_agent(
+        AgentSpec(
+            name="decision",
+            display_name="Decision Agent (Bifrost)",
+            factory=DecisionAgent,
+            compatible_games=None,
+            description=(
+                "Calibrated Decision Model via Bifrost /v1/decisions "
+                "(pass model via GUI selector or CLI `decision:<model>`)."
+            ),
+        )
+    )
+
+    # ---- Named Decision Model Presets (Option C: CLI aliases & GUI dropdown options) ----
+    for preset in load_decision_presets():
+        reg.register_agent(
+            AgentSpec(
+                name=preset.alias,
+                display_name=preset.display_name,
+                factory=partial(
+                    DecisionAgent,
+                    model=preset.model,
+                    agent_name=preset.alias,
+                    display_name=preset.display_name,
+                ),
+                compatible_games=None,
+                is_preset=True,
+                description=preset.description,
+            )
+        )
 
     return reg

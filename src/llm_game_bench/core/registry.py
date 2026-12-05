@@ -24,6 +24,7 @@ class AgentSpec:
     factory: Callable[..., Agent]
     compatible_games: tuple[str, ...] | None = None  # None = works with all games
     is_human: bool = False
+    is_preset: bool = False
     description: str = ""
 
 
@@ -43,8 +44,15 @@ class Registry:
     def list_games(self) -> list[GameSpec]:
         return list(self._games.values())
 
-    def list_agents(self, game_name: str | None = None) -> list[AgentSpec]:
+    def list_agents(
+        self,
+        game_name: str | None = None,
+        *,
+        include_presets: bool = True,
+    ) -> list[AgentSpec]:
         specs = list(self._agents.values())
+        if not include_presets:
+            specs = [spec for spec in specs if not spec.is_preset]
         if game_name is None:
             return specs
         return [

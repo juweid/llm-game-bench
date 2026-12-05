@@ -68,3 +68,26 @@ def test_zero_delay_autoplay_does_not_stall(tmp_path: Path):
         timeout_s=5.0,
     )
     win.close()
+
+
+def test_decision_agent_controls_and_model_selection(tmp_path: Path):
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="decision:azure/gpt-6-luna",
+        initial_seed=42,
+        runs_dir=tmp_path,
+    )
+    assert win.agent_combo.currentData() == "decision"
+    assert not win.model_combo.isHidden()
+    assert not win.action_space_combo.isHidden()
+    assert not win.invalid_policy_combo.isHidden()
+    assert win._agent is not None
+    assert win._agent.model_name == "azure/gpt-6-luna"
+
+    # Switching back to human hides Decision Agent controls
+    human_idx = win.agent_combo.findData("human")
+    assert human_idx >= 0
+    win.agent_combo.setCurrentIndex(human_idx)
+    assert win.model_combo.isHidden()
+    win.close()
