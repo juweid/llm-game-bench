@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from llm_game_bench.gui.app import DARK_STYLESHEET
 from llm_game_bench.gui.main_window import WorkbenchWindow
 
 
@@ -74,20 +75,65 @@ def test_decision_agent_controls_and_model_selection(tmp_path: Path):
     app = QApplication.instance() or QApplication([])
     win = WorkbenchWindow(
         initial_game="2048",
-        initial_agent="decision:azure/gpt-6-luna",
+        initial_agent="decision:openai:gpt-6-luna",
         initial_seed=42,
         runs_dir=tmp_path,
     )
     assert win.agent_combo.currentData() == "decision"
+    assert not win.provider_combo.isHidden()
     assert not win.model_combo.isHidden()
+    assert not win.model_combo.isEditable()
     assert not win.action_space_combo.isHidden()
     assert not win.invalid_policy_combo.isHidden()
+    assert win.provider_combo.currentData() == "openai"
     assert win._agent is not None
-    assert win._agent.model_name == "azure/gpt-6-luna"
+    assert getattr(win._agent, "provider_name", None) == "openai"
+    assert win._agent.model_name == "gpt-6-luna"
+
+    # Switching provider to gemini refreshes the model dropdown to Gemini defaults
+    gem_idx = win.provider_combo.findData("gemini")
+    assert gem_idx >= 0
+    win.provider_combo.setCurrentIndex(gem_idx)
+    assert win.model_combo.currentText() == "gemini-decision-1"
+    assert getattr(win._agent, "provider_name", None) == "gemini"
 
     # Switching back to human hides Decision Agent controls
     human_idx = win.agent_combo.findData("human")
     assert human_idx >= 0
     win.agent_combo.setCurrentIndex(human_idx)
+    assert win.provider_combo.isHidden()
     assert win.model_combo.isHidden()
+    win.close()
+
+
+def test_switching_agents_does_not_resize_window(tmp_path: Path):
+    """Regression test: revealing Decision Agent controls must not grow the window."""
+    app = QApplication.instance() or QApplication([])
+    app.setStyleSheet(DARK_STYLESHEET)
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="human",
+        initial_seed=42,
+        runs_dir=tmp_path,
+    )
+    win.show()
+    app.processEvents()
+    initial_size = win.size()
+
+    for agent_id in ("expectimax-2048", "decision", "human"):
+        idx = win.agent_combo.findData(agent_id)
+        assert idx >= 0
+        win.agent_combo.setCurrentIndex(idx)
+        app.processEvents()
+        assert win.minimumSizeHint().width() <= 960
+        assert win.minimumSizeHint().height() <= 660
+        assert win.size() == initial_size
+
+    # Also cycle all providers inside Decision Agent
+    win.agent_combo.setCurrentIndex(win.agent_combo.findData("decision"))
+    for p_idx in range(win.provider_combo.count()):
+        win.provider_combo.setCurrentIndex(p_idx)
+        app.processEvents()
+        assert win.size() == initial_size
+
     win.close()

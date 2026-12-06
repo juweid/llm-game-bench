@@ -5,10 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from llm_game_bench.agents.llm import (
+    ContextBuilder,
     DecisionAgent,
     DecisionRequest,
     DecisionResult,
+    GeminiDecisionProvider,
+    OpenAIDecisionProvider,
+    StatelessContext,
+    build_decision_provider,
+    load_decision_presets,
     parse_agent_spec,
 )
 from llm_game_bench.agents.llm.providers import extract_decision_usage
@@ -252,6 +260,19 @@ def test_parse_agent_spec_and_multi_model_benchmark_suite(tmp_path: Path):
         "decision",
         {"model": "azure/gpt-6-luna"},
     )
+    assert parse_agent_spec("decision:openai:gpt-6-luna") == (
+        "decision",
+        {"provider_name": "openai", "model": "gpt-6-luna"},
+    )
+    assert parse_agent_spec("decision:gemini:gemini-decision-1") == (
+        "decision",
+        {"provider_name": "gemini", "model": "gemini-decision-1"},
+    )
+    # Non-provider prefix with colon in model tag falls back to model string
+    assert parse_agent_spec("decision:ollama/qwen:7b") == (
+        "decision",
+        {"model": "ollama/qwen:7b"},
+    )
 
     reg = Registry()
     reg.register_game(GameSpec(name="2048", display_name="2048", factory=Game2048))
@@ -260,14 +281,15 @@ def test_parse_agent_spec_and_multi_model_benchmark_suite(tmp_path: Path):
             name="decision",
             display_name="Decision Agent",
             factory=lambda **kw: DecisionAgent(provider=FakeDecisionProvider([]), **kw),
+            kind="decision",
         )
     )
 
     summaries, aggregates = run_benchmark_suite(
         game_name="2048",
         agent_names=[
-            "decision:gemini/gemini-decision-1",
-            "decision:azure/gpt-6-luna",
+            "decision:bifrost:gemini/gemini-decision-1",
+            "decision:openai:gpt-6-luna",
         ],
         seeds=[0],
         output_dir=tmp_path,
@@ -278,5 +300,33 @@ def test_parse_agent_spec_and_multi_model_benchmark_suite(tmp_path: Path):
     assert len(summaries) == 2
     assert len(aggregates) == 2
     models = {agg.model for agg in aggregates}
-    assert models == {"gemini/gemini-decision-1", "azure/gpt-6-luna"}
+    assert models == {"gemini/gemini-decision-1", "gpt-6-luna"}
     assert all(agg.total_tokens > 0 for agg in aggregates)
+
+
+def test_models_toml_presets_provider_factory_and_context_abc(tmp_path: Path):
+    assert issubclass(StatelessContext, ContextBuilder)
+
+    models_toml = tmp_path / "models.toml"
+    models_toml.write_text(
+        """
+[decision.luna]
+provider = "azure"
+model = "gpt-6-luna"
+display_name = "Azure Luna"
+""".strip(),
+        encoding="utf-8",
+    )
+    presets = load_decision_presets(models_file=models_toml)
+    by_alias = {p.alias: p for p in presets}
+    assert "luna" in by_alias
+    assert by_alias["luna"].provider == "azure"
+    assert by_alias["luna"].model == "gpt-6-luna"
+    assert by_alias["luna"].display_name == "Azure Luna"
+
+    assert isinstance(build_decision_provider("bifrost"), OpenAIDecisionProvider)
+    assert isinstance(build_decision_provider("openai"), OpenAIDecisionProvider)
+    assert isinstance(build_decision_provider("azure"), OpenAIDecisionProvider)
+    assert isinstance(build_decision_provider("gemini"), GeminiDecisionProvider)
+    with pytest.raises(ValueError):
+        build_decision_provider("unknown-provider")

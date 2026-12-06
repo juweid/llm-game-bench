@@ -38,6 +38,7 @@ def build_default_registry() -> Registry:
             factory=HumanAgent,
             compatible_games=None,
             is_human=True,
+            kind="human",
             description="Play interactively using Arrow keys or WASD.",
         )
     )
@@ -47,6 +48,7 @@ def build_default_registry() -> Registry:
             display_name="Random Baseline",
             factory=RandomAgent,
             compatible_games=None,
+            kind="classical",
             description="Selects uniformly at random among legal moves.",
         )
     )
@@ -56,6 +58,7 @@ def build_default_registry() -> Registry:
             display_name="Heuristic (1-ply)",
             factory=Heuristic2048Agent,
             compatible_games=("2048",),
+            kind="classical",
             description="Fast 1-ply lookahead using 2048 monotonicity, empty-cell, and merge heuristics.",
         )
     )
@@ -65,23 +68,25 @@ def build_default_registry() -> Registry:
             display_name="Expectimax (Optimal Solver)",
             factory=Expectimax2048Agent,
             compatible_games=("2048",),
+            kind="classical",
             description="Depth-limited Expectimax search with probability pruning and transposition caching.",
         )
     )
     reg.register_agent(
         AgentSpec(
             name="decision",
-            display_name="Decision Agent (Bifrost)",
+            display_name="Decision Agent",
             factory=DecisionAgent,
             compatible_games=None,
+            kind="decision",
             description=(
-                "Calibrated Decision Model via Bifrost /v1/decisions "
-                "(pass model via GUI selector or CLI `decision:<model>`)."
+                "Calibrated Decision Model across Bifrost, OpenAI, Azure, or Gemini "
+                "(select provider/model in GUI or via CLI `decision:<provider>:<model>`)."
             ),
         )
     )
 
-    # ---- Named Decision Model Presets (Option C: CLI aliases & GUI dropdown options) ----
+    # ---- Named Decision Model Presets (built-ins + models.toml + .env) ----
     for preset in load_decision_presets():
         reg.register_agent(
             AgentSpec(
@@ -89,12 +94,14 @@ def build_default_registry() -> Registry:
                 display_name=preset.display_name,
                 factory=partial(
                     DecisionAgent,
+                    provider_name=preset.provider,
                     model=preset.model,
                     agent_name=preset.alias,
                     display_name=preset.display_name,
                 ),
                 compatible_games=None,
                 is_preset=True,
+                kind="decision",
                 description=preset.description,
             )
         )

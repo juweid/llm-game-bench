@@ -1,13 +1,14 @@
-"""OpenAI-compatible Decisions API provider (Bifrost `/v1/decisions` & OpenAI)."""
+"""OpenAI-compatible Decisions API provider (Bifrost, direct OpenAI, and Azure)."""
 
 from __future__ import annotations
 
 import time
-from typing import Any
+from functools import partial
+from typing import Any, Callable
 
 from pydantic import JsonValue
 
-from llm_game_bench.agents.llm.config import BifrostConfig
+from llm_game_bench.agents.llm.config import ProviderConfig, load_provider_config
 from llm_game_bench.agents.llm.providers.base import DecisionRequest, DecisionResult
 
 
@@ -34,29 +35,44 @@ def extract_decision_usage(usage: object | None) -> tuple[int, int]:
 class OpenAIDecisionProvider:
     """Calls `client.decisions.create(...)` via the official `openai` SDK.
 
-    Works seamlessly with Bifrost's OpenAI-compatible `/v1/decisions` endpoint
-    (for Gemini Decision 1, Azure OpenAI, Microsoft Decision models, etc.) as well
-    as direct OpenAI endpoints.
+    Supports Bifrost (`/v1/decisions`), direct OpenAI (`OPENAI_API_KEY`),
+    and Azure OpenAI / Microsoft Foundry OpenAI-compatible v1 endpoints.
     """
 
     def __init__(
         self,
         *,
-        config: BifrostConfig | None = None,
+        config: ProviderConfig | None = None,
+        config_loader: Callable[[], ProviderConfig] | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
         timeout_s: float = 30.0,
     ) -> None:
         self._explicit_config = config
+        self._config_loader = config_loader
         self._base_url = base_url
         self._api_key = api_key
         self._timeout_s = timeout_s
         self._client: Any | None = None
 
     @classmethod
-    def from_env(cls) -> OpenAIDecisionProvider:
-        """Create a lazy provider that reads `BIFROST_*` from `.env` on first call."""
-        return cls()
+    def for_provider(cls, provider: str = "bifrost") -> OpenAIDecisionProvider:
+        """Create a lazy provider that loads settings for `provider` on first call."""
+        return cls(config_loader=partial(load_provider_config, provider))
+
+    def _resolve_config(self) -> ProviderConfig:
+        if self._explicit_config is not None:
+            return self._explicit_config
+        if self._config_loader is not None:
+            return self._config_loader()
+        if self._base_url is not None or self._api_key is not None:
+            return ProviderConfig(
+                provider="custom",
+                base_url=self._base_url,
+                api_key=self._api_key or "dummy",
+                timeout_s=self._timeout_s,
+            )
+        return load_provider_config("bifrost")
 
     def _ensure_client(self) -> Any:
         if self._client is not None:
@@ -70,22 +86,15 @@ class OpenAIDecisionProvider:
                 "Install it with: uv sync --extra llm-openai"
             ) from exc
 
-        if self._explicit_config is not None:
-            cfg = self._explicit_config
-        elif self._base_url is not None:
-            cfg = BifrostConfig(
-                base_url=self._base_url,
-                api_key=self._api_key or "dummy",
-                timeout_s=self._timeout_s,
-            )
-        else:
-            cfg = BifrostConfig.from_env()
+        cfg = self._resolve_config()
+        client_kwargs: dict[str, Any] = {
+            "api_key": cfg.api_key,
+            "timeout": cfg.timeout_s,
+        }
+        if cfg.base_url:
+            client_kwargs["base_url"] = cfg.base_url
 
-        self._client = OpenAI(
-            base_url=cfg.base_url,
-            api_key=cfg.api_key,
-            timeout=cfg.timeout_s,
-        )
+        self._client = OpenAI(**client_kwargs)
         return self._client
 
     def decide(self, request: DecisionRequest) -> DecisionResult:
@@ -136,19 +145,7 @@ class OpenAIDecisionProvider:
             if isinstance(provider_name, str):
                 metadata["gateway_provider"] = provider_name
 
-        if answer is None:
-            return DecisionResult(
-                choice=None,
-                refused=True,
-                model=decision.model or request.model,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                latency_ms=round(latency_ms, 3),
-                raw_output=raw_resp.text,
-                metadata=metadata,
-            )
-
-        if answer.type == "refusal":
+        if answer is None or answer.type == "refusal":
             return DecisionResult(
                 choice=None,
                 refused=True,

@@ -10,8 +10,9 @@ wheels/
 # Virtual environments
 .venv
 
-# Local environment & secrets
+# Local environment, model overrides & secrets
 .env
+models.toml
 
 # Benchmark run logs
 runs/

@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -20,6 +21,8 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -27,7 +30,10 @@ from PySide6.QtWidgets import (
 )
 
 from llm_game_bench.agents.llm.config import (
+    SUPPORTED_PROVIDERS,
+    DecisionModelPreset,
     default_decision_model,
+    default_decision_provider,
     load_decision_presets,
     parse_agent_spec,
 )
@@ -41,6 +47,16 @@ from llm_game_bench.core.runner import apply_turn, build_run_summary, make_run_i
 from llm_game_bench.core.types import AgentResponse, TurnRecord, utc_now_iso
 from llm_game_bench.gui.widgets.board_2048 import KEY_TO_ACTION, Board2048Widget
 from llm_game_bench.gui.worker import AgentMoveWorker
+
+
+def _configure_sidebar_combo(combo: QComboBox) -> QComboBox:
+    """Prevent long item text in sidebar dropdowns from widening the window."""
+    combo.setSizeAdjustPolicy(
+        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    )
+    combo.setMinimumContentsLength(14)
+    combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    return combo
 
 
 def _make_metric_card(title: str, initial: str = "0") -> tuple[QFrame, QLabel]:
@@ -68,13 +84,21 @@ class WorkbenchWindow(QMainWindow):
         initial_game: str = "2048",
         initial_agent: str = "human",
         initial_seed: int = 42,
+        initial_provider: str | None = None,
         initial_model: str | None = None,
         runs_dir: str | Path = "runs",
         registry: Registry | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("llm-game-bench — Desktop Workbench")
-        self.resize(1080, 720)
+        target_w, target_h = 1080, 720
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            if avail.width() > 0 and avail.height() > 0:
+                target_w = min(target_w, max(820, avail.width() - 40))
+                target_h = min(target_h, max(620, avail.height() - 60))
+        self.resize(target_w, target_h)
 
         self._registry = registry or build_default_registry()
         self._runs_dir = Path(runs_dir)
@@ -98,10 +122,12 @@ class WorkbenchWindow(QMainWindow):
         self._step_timer.setSingleShot(True)
         self._step_timer.timeout.connect(self._request_ai_move)
 
+        self._decision_presets: list[DecisionModelPreset] = load_decision_presets()
         self._build_ui()
         self._populate_selectors(
             initial_game=initial_game,
             initial_agent=initial_agent,
+            initial_provider=initial_provider,
             initial_model=initial_model,
         )
         self.seed_spin.setValue(initial_seed)
@@ -123,10 +149,12 @@ class WorkbenchWindow(QMainWindow):
         header_row = QHBoxLayout()
         self.title_label = QLabel("2048")
         self.title_label.setObjectName("GameTitle")
+        self.title_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.status_badge = QLabel("Ready")
         self.status_badge.setObjectName("StatusBadge")
-        header_row.addWidget(self.title_label)
-        header_row.addStretch(1)
+        header_row.addWidget(self.title_label, stretch=1)
         header_row.addWidget(self.status_badge)
         left_col.addLayout(header_row)
 
@@ -145,35 +173,40 @@ class WorkbenchWindow(QMainWindow):
         left_col.addWidget(self.board_widget, stretch=1)
 
         hint = QLabel(
-            "Human: Arrows / WASD to move  •  AI: Space Play/Pause, N Step  •  R: New Game"
+            "Arrows / WASD: Move  •  Space: Play/Pause  •  N: Step  •  R: New Game"
         )
         hint.setObjectName("HintLabel")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         left_col.addWidget(hint)
 
         main_layout.addLayout(left_col, stretch=3)
 
         # ---- Right Column: Match Config + Playback + Telemetry + Log ----
-        right_col = QVBoxLayout()
-        right_col.setSpacing(12)
+        right_panel = QWidget()
+        right_col = QVBoxLayout(right_panel)
+        right_col.setContentsMargins(0, 0, 2, 0)
+        right_col.setSpacing(6)
 
         # Match Configuration
         cfg_box = QGroupBox("Match Setup")
         cfg_grid = QGridLayout(cfg_box)
-        cfg_grid.setSpacing(8)
+        cfg_grid.setContentsMargins(8, 6, 8, 6)
+        cfg_grid.setSpacing(5)
+        cfg_grid.setColumnStretch(1, 1)
 
         cfg_grid.addWidget(QLabel("Game:"), 0, 0)
-        self.game_combo = QComboBox()
+        self.game_combo = _configure_sidebar_combo(QComboBox())
         self.game_combo.currentIndexChanged.connect(self._on_game_changed)
         cfg_grid.addWidget(self.game_combo, 0, 1, 1, 2)
 
         cfg_grid.addWidget(QLabel("Agent:"), 1, 0)
-        self.agent_combo = QComboBox()
+        self.agent_combo = _configure_sidebar_combo(QComboBox())
         self.agent_combo.currentIndexChanged.connect(self._on_agent_changed)
         cfg_grid.addWidget(self.agent_combo, 1, 1, 1, 2)
 
         self.depth_label = QLabel("Solver Depth:")
-        self.depth_combo = QComboBox()
+        self.depth_combo = _configure_sidebar_combo(QComboBox())
         self.depth_combo.addItem("Auto (3–4)", userData=None)
         self.depth_combo.addItem("2 (Ultra Fast)", userData=2)
         self.depth_combo.addItem("3 (Fast)", userData=3)
@@ -184,35 +217,52 @@ class WorkbenchWindow(QMainWindow):
         cfg_grid.addWidget(self.depth_combo, 2, 1, 1, 2)
 
         # Decision Agent controls (shown only when "decision" is selected)
-        self.model_label = QLabel("Model:")
-        self.model_combo = QComboBox()
-        self.model_combo.setEditable(True)
-        self.model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.model_combo.activated.connect(self._on_decision_config_changed)
-        if self.model_combo.lineEdit() is not None:
-            self.model_combo.lineEdit().setPlaceholderText("e.g. gemini/gemini-decision-1")
-            self.model_combo.lineEdit().editingFinished.connect(
-                self._on_decision_model_edited
-            )
-        cfg_grid.addWidget(self.model_label, 3, 0)
-        cfg_grid.addWidget(self.model_combo, 3, 1, 1, 2)
+        self.provider_label = QLabel("Provider:")
+        self.provider_combo = _configure_sidebar_combo(QComboBox())
+        provider_labels = {
+            "bifrost": "Bifrost Gateway",
+            "openai": "OpenAI",
+            "azure": "Azure AI Foundry",
+            "gemini": "Google Gemini",
+        }
+        for prov in SUPPORTED_PROVIDERS:
+            self.provider_combo.addItem(provider_labels.get(prov, prov.title()), userData=prov)
+        self.provider_combo.currentIndexChanged.connect(self._on_decision_provider_changed)
+        cfg_grid.addWidget(self.provider_label, 3, 0)
+        cfg_grid.addWidget(self.provider_combo, 3, 1, 1, 2)
 
-        self.action_space_label = QLabel("Actions:")
-        self.action_space_combo = QComboBox()
+        self.model_label = QLabel("Model:")
+        self.model_combo = _configure_sidebar_combo(QComboBox())
+        self.model_combo.setEditable(False)
+        self.model_combo.currentIndexChanged.connect(self._on_decision_config_changed)
+        cfg_grid.addWidget(self.model_label, 4, 0)
+        cfg_grid.addWidget(self.model_combo, 4, 1, 1, 2)
+
+        self.action_space_label = QLabel("Rules:")
+        self.action_space_combo = _configure_sidebar_combo(QComboBox())
+        self.action_space_combo.setMinimumContentsLength(9)
         self.action_space_combo.addItem("Legal Only", userData="legal")
         self.action_space_combo.addItem("All 4 Moves", userData="all")
         self.action_space_combo.currentIndexChanged.connect(self._on_decision_config_changed)
-        cfg_grid.addWidget(self.action_space_label, 4, 0)
-        cfg_grid.addWidget(self.action_space_combo, 4, 1, 1, 2)
 
-        self.invalid_policy_label = QLabel("On Invalid:")
-        self.invalid_policy_combo = QComboBox()
+        self.invalid_policy_label = QLabel("Invalid:")
+        self.invalid_policy_combo = _configure_sidebar_combo(QComboBox())
+        self.invalid_policy_combo.setMinimumContentsLength(9)
         self.invalid_policy_combo.addItem("Forfeit", userData="forfeit")
         self.invalid_policy_combo.addItem("Prob Fallback", userData="prob_fallback")
         self.invalid_policy_combo.addItem("Random Fallback", userData="random_fallback")
         self.invalid_policy_combo.currentIndexChanged.connect(self._on_decision_config_changed)
-        cfg_grid.addWidget(self.invalid_policy_label, 5, 0)
-        cfg_grid.addWidget(self.invalid_policy_combo, 5, 1, 1, 2)
+
+        rules_row = QHBoxLayout()
+        rules_row.setContentsMargins(0, 0, 0, 0)
+        rules_row.setSpacing(6)
+        rules_row.addWidget(self.action_space_combo, stretch=1)
+        rules_row.addWidget(self.invalid_policy_label)
+        rules_row.addWidget(self.invalid_policy_combo, stretch=1)
+        self._decision_rules_widget = QWidget()
+        self._decision_rules_widget.setLayout(rules_row)
+        cfg_grid.addWidget(self.action_space_label, 5, 0)
+        cfg_grid.addWidget(self._decision_rules_widget, 5, 1, 1, 2)
 
         cfg_grid.addWidget(QLabel("Seed:"), 6, 0)
         self.seed_spin = QSpinBox()
@@ -237,7 +287,8 @@ class WorkbenchWindow(QMainWindow):
         # AI Playback Controls
         play_box = QGroupBox("Agent Playback")
         play_layout = QVBoxLayout(play_box)
-        play_layout.setSpacing(8)
+        play_layout.setContentsMargins(8, 8, 8, 8)
+        play_layout.setSpacing(6)
 
         btn_row = QHBoxLayout()
         self.play_pause_btn = QPushButton("Play")
@@ -267,13 +318,21 @@ class WorkbenchWindow(QMainWindow):
         # Telemetry Panel
         tel_box = QGroupBox("Live Telemetry")
         tel_grid = QGridLayout(tel_box)
-        tel_grid.setSpacing(6)
+        tel_grid.setContentsMargins(8, 8, 8, 8)
+        tel_grid.setSpacing(4)
+        tel_grid.setColumnStretch(1, 1)
 
         self.tel_last_move = QLabel("—")
+        self.tel_last_move.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.tel_tokens = QLabel("0 in / 0 out")
         self.tel_invalid = QLabel("0")
         self.tel_run_dir = QLabel("—")
-        self.tel_run_dir.setWordWrap(True)
+        self.tel_run_dir.setWordWrap(False)
+        self.tel_run_dir.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.tel_run_dir.setObjectName("MutedLabel")
 
         tel_grid.addWidget(QLabel("Last Move:"), 0, 0)
@@ -290,20 +349,60 @@ class WorkbenchWindow(QMainWindow):
         # Turn & Reasoning Log
         log_box = QGroupBox("Turn & Agent Reasoning Log")
         log_layout = QVBoxLayout(log_box)
+        log_layout.setContentsMargins(8, 8, 8, 8)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(400)
+        self.log_view.setMinimumHeight(72)
+        self.log_view.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored
+        )
         self.log_view.setObjectName("LogView")
         log_layout.addWidget(self.log_view)
         right_col.addWidget(log_box, stretch=1)
 
-        main_layout.addLayout(right_col, stretch=2)
+        # Frameless scroll container ensures the sidebar never forces the window
+        # taller than the user's screen when switching to agents with extra options.
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(360)
+        right_scroll.setMaximumWidth(450)
+        right_scroll.setWidget(right_panel)
+        main_layout.addWidget(right_scroll)
+
+    def _populate_models_for_provider(
+        self, provider: str, *, selected_model: str | None = None
+    ) -> None:
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        seen_models: list[str] = []
+        for preset in self._decision_presets:
+            if preset.provider == provider and preset.model not in seen_models:
+                self.model_combo.addItem(preset.model, userData=preset.model)
+                seen_models.append(preset.model)
+        target = selected_model or default_decision_model(provider)
+        if target:
+            if target not in seen_models:
+                self.model_combo.addItem(target, userData=target)
+                seen_models.append(target)
+            idx = self.model_combo.findData(target)
+            if idx >= 0:
+                self.model_combo.setCurrentIndex(idx)
+        if not seen_models:
+            self.model_combo.addItem("(No models configured — add in models.toml)", userData="")
+            self.model_combo.setEnabled(False)
+        else:
+            self.model_combo.setEnabled(True)
+        self.model_combo.blockSignals(False)
 
     def _populate_selectors(
         self,
         *,
         initial_game: str,
         initial_agent: str,
+        initial_provider: str | None = None,
         initial_model: str | None = None,
     ) -> None:
         self.game_combo.blockSignals(True)
@@ -315,32 +414,29 @@ class WorkbenchWindow(QMainWindow):
             self.game_combo.setCurrentIndex(idx)
         self.game_combo.blockSignals(False)
 
-        # Populate Decision Model presets + optional CLI model override
+        # Populate Decision Provider + Model presets from CLI spec or defaults
         resolved_agent, parsed_kwargs = parse_agent_spec(initial_agent)
+        selected_provider = initial_provider or parsed_kwargs.get("provider_name")
         selected_model = initial_model or parsed_kwargs.get("model")
-        presets = load_decision_presets()
         if resolved_agent != "decision":
-            for preset in presets:
+            for preset in self._decision_presets:
                 if preset.alias == resolved_agent:
                     resolved_agent = "decision"
+                    selected_provider = selected_provider or preset.provider
                     selected_model = selected_model or preset.model
                     break
 
-        self.model_combo.blockSignals(True)
-        self.model_combo.clear()
-        seen_models: list[str] = []
-        for preset in presets:
-            if preset.model not in seen_models:
-                self.model_combo.addItem(preset.model, userData=preset.model)
-                seen_models.append(preset.model)
-        if selected_model:
-            if selected_model not in seen_models:
-                self.model_combo.addItem(selected_model, userData=selected_model)
-            self.model_combo.setCurrentText(selected_model)
-        elif seen_models:
-            self.model_combo.setCurrentText(default_decision_model())
-        self.model_combo.blockSignals(False)
+        resolved_provider = selected_provider or default_decision_provider()
+        self.provider_combo.blockSignals(True)
+        p_idx = self.provider_combo.findData(resolved_provider)
+        if p_idx >= 0:
+            self.provider_combo.setCurrentIndex(p_idx)
+        self.provider_combo.blockSignals(False)
 
+        self._populate_models_for_provider(
+            self.provider_combo.currentData() or resolved_provider,
+            selected_model=selected_model,
+        )
         self._refresh_agents_for_game(preferred_agent=resolved_agent)
 
     def _refresh_agents_for_game(self, preferred_agent: str | None = None) -> None:
@@ -368,15 +464,14 @@ class WorkbenchWindow(QMainWindow):
         if self._agent is not None and hasattr(self._agent, "fixed_depth"):
             self._agent.fixed_depth = self.depth_combo.currentData()
 
-    def _on_decision_config_changed(self) -> None:
+    def _on_decision_provider_changed(self) -> None:
+        provider = self.provider_combo.currentData() or default_decision_provider()
+        self._populate_models_for_provider(provider)
         if self.agent_combo.currentData() == "decision":
             self.start_new_game()
 
-    def _on_decision_model_edited(self) -> None:
-        if self.agent_combo.currentData() != "decision" or self._agent is None:
-            return
-        new_model = self.model_combo.currentText().strip()
-        if new_model and new_model != self._agent.model_name:
+    def _on_decision_config_changed(self) -> None:
+        if self.agent_combo.currentData() == "decision":
             self.start_new_game()
 
     def _randomize_seed(self) -> None:
@@ -409,7 +504,10 @@ class WorkbenchWindow(QMainWindow):
         if agent_name == "expectimax-2048":
             agent_kwargs["depth"] = self.depth_combo.currentData()
         elif agent_name == "decision":
-            model_text = self.model_combo.currentText().strip() or default_decision_model()
+            provider_name = self.provider_combo.currentData() or default_decision_provider()
+            selected_model = str(self.model_combo.currentData() or "").strip()
+            model_text = selected_model or default_decision_model(provider_name)
+            agent_kwargs["provider_name"] = provider_name
             agent_kwargs["model"] = model_text
             agent_kwargs["action_space"] = self.action_space_combo.currentData() or "legal"
             agent_kwargs["on_invalid_exhausted"] = (
@@ -425,12 +523,12 @@ class WorkbenchWindow(QMainWindow):
 
         is_decision = agent_name == "decision"
         for widget in (
+            self.provider_label,
+            self.provider_combo,
             self.model_label,
             self.model_combo,
             self.action_space_label,
-            self.action_space_combo,
-            self.invalid_policy_label,
-            self.invalid_policy_combo,
+            self._decision_rules_widget,
         ):
             widget.setVisible(is_decision)
 
@@ -448,16 +546,21 @@ class WorkbenchWindow(QMainWindow):
         if self.save_logs_chk.isChecked():
             self._logger = JSONLRunLogger(self._runs_dir)
             self._logger.start_run(self._run_id, self._game.name, self._agent.name, self._seed)
-            self.tel_run_dir.setText(str(self._logger.run_dir))
+            run_dir_str = str(self._logger.run_dir)
+            self.tel_run_dir.setText(self._logger.run_dir.name)
+            self.tel_run_dir.setToolTip(run_dir_str)
         else:
             self._logger = None
             self.tel_run_dir.setText("Logging disabled")
+            self.tel_run_dir.setToolTip("")
 
         self.title_label.setText(f"{self._game.display_name} — {self._agent.display_name}")
         self.log_view.clear()
+        provider_attr = getattr(self._agent, "provider_name", None)
+        provider_part = f" | provider={provider_attr}" if provider_attr else ""
         model_part = f" | model={self._agent.model_name}" if self._agent.model_name else ""
         self.log_view.appendPlainText(
-            f"Started {self._game.name} | agent={self._agent.name}{model_part} | seed={self._seed}"
+            f"Started {self._game.name} | agent={self._agent.name}{provider_part}{model_part} | seed={self._seed}"
         )
 
         is_human = self._agent.is_human

@@ -1,14 +1,19 @@
-"""Configuration, `.env` loading, and model presets for Bifrost LLM / Decision agents."""
+"""Configuration, `.env` / `models.toml` loading, and multi-provider model presets."""
 
 from __future__ import annotations
 
 import os
+import tomllib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+SUPPORTED_PROVIDERS: tuple[str, ...] = ("bifrost", "openai", "azure", "gemini")
+DEFAULT_DECISION_PROVIDER = "bifrost"
 DEFAULT_DECISION_MODEL = "gemini/gemini-decision-1"
+DEFAULT_MODELS_FILENAME = "models.toml"
 
 
 def load_env_if_available() -> None:
@@ -20,16 +25,26 @@ def load_env_if_available() -> None:
     load_dotenv()
 
 
-class BifrostConfig(BaseModel):
-    """Connection settings for a Bifrost OpenAI-compatible gateway."""
+class ProviderConfig(BaseModel):
+    """Normalized connection settings for any decision/LLM provider."""
 
-    base_url: str
-    api_key: str = "dummy"
+    provider: str
+    base_url: str | None = None
+    api_key: str
     timeout_s: float = Field(default=30.0, gt=0.0)
 
-    @classmethod
-    def from_env(cls) -> BifrostConfig:
-        load_env_if_available()
+
+def _read_timeout(env_var: str, default: float = 30.0) -> float:
+    raw = os.getenv(env_var, "").strip()
+    return float(raw) if raw else default
+
+
+def load_provider_config(provider: str) -> ProviderConfig:
+    """Resolve endpoint & credentials for `provider` from environment / `.env`."""
+    load_env_if_available()
+    name = provider.strip().lower()
+
+    if name == "bifrost":
         base_url = os.getenv("BIFROST_BASE_URL", "").strip()
         if not base_url or "your-bifrost-server" in base_url:
             raise ValueError(
@@ -37,17 +52,67 @@ class BifrostConfig(BaseModel):
                 "(e.g., BIFROST_BASE_URL=http://localhost:8080/v1)."
             )
         api_key = os.getenv("BIFROST_API_KEY", "").strip() or "dummy"
-        timeout_raw = os.getenv("BIFROST_TIMEOUT_S", "30.0").strip()
-        timeout_s = float(timeout_raw) if timeout_raw else 30.0
-        return cls(base_url=base_url, api_key=api_key, timeout_s=timeout_s)
+        return ProviderConfig(
+            provider="bifrost",
+            base_url=base_url,
+            api_key=api_key,
+            timeout_s=_read_timeout("BIFROST_TIMEOUT_S"),
+        )
+
+    if name == "openai":
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY is not configured. Set it in `.env` or your environment.")
+        base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
+        return ProviderConfig(
+            provider="openai",
+            base_url=base_url,
+            api_key=api_key,
+            timeout_s=_read_timeout("OPENAI_TIMEOUT_S"),
+        )
+
+    if name == "azure":
+        base_url = os.getenv("AZURE_OPENAI_BASE_URL", "").strip()
+        if not base_url or "your-resource" in base_url:
+            raise ValueError(
+                "AZURE_OPENAI_BASE_URL is not configured. Set it in `.env` "
+                "(e.g., https://<resource>.openai.azure.com/openai/v1/)."
+            )
+        api_key = os.getenv("AZURE_OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError(
+                "AZURE_OPENAI_API_KEY is not configured. Set it in `.env` or your environment."
+            )
+        return ProviderConfig(
+            provider="azure",
+            base_url=base_url,
+            api_key=api_key,
+            timeout_s=_read_timeout("AZURE_OPENAI_TIMEOUT_S"),
+        )
+
+    if name == "gemini":
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY is not configured. Set it in `.env` or your environment.")
+        base_url = os.getenv("GEMINI_BASE_URL", "").strip() or None
+        return ProviderConfig(
+            provider="gemini",
+            base_url=base_url,
+            api_key=api_key,
+            timeout_s=_read_timeout("GEMINI_TIMEOUT_S"),
+        )
+
+    supported = ", ".join(SUPPORTED_PROVIDERS)
+    raise ValueError(f"Unknown decision provider '{provider}'. Supported: {supported}")
 
 
 @dataclass(frozen=True)
 class DecisionModelPreset:
-    """Named preset mapping a short CLI alias to a Bifrost decision model string."""
+    """Named preset mapping a short CLI alias to a `(provider, model)` pair."""
 
     alias: str
     display_name: str
+    provider: str
     model: str
     description: str = ""
 
@@ -55,31 +120,95 @@ class DecisionModelPreset:
 BUILTIN_DECISION_PRESETS: tuple[DecisionModelPreset, ...] = (
     DecisionModelPreset(
         alias="decision-gemini",
-        display_name="Decision (gemini-decision-1)",
+        display_name="Decision (gemini-decision-1 via Bifrost)",
+        provider="bifrost",
         model="gemini/gemini-decision-1",
         description="Google Gemini Decision 1 via Bifrost /v1/decisions.",
+    ),
+    DecisionModelPreset(
+        alias="decision-gemini-direct",
+        display_name="Decision (gemini-decision-1 direct)",
+        provider="gemini",
+        model="gemini-decision-1",
+        description="Google Gemini Decision 1 directly via google-genai /v1beta/decisions.",
     ),
 )
 
 
-def default_decision_model() -> str:
-    """Return the default Bifrost decision model from `.env` or fallback."""
+def default_decision_provider() -> str:
+    """Return the default decision provider from `.env` or `'bifrost'`."""
     load_env_if_available()
-    return os.getenv("BIFROST_DECISION_MODEL", "").strip() or DEFAULT_DECISION_MODEL
+    raw = os.getenv("DEFAULT_DECISION_PROVIDER", "").strip().lower()
+    return raw if raw in SUPPORTED_PROVIDERS else DEFAULT_DECISION_PROVIDER
 
 
-def load_decision_presets() -> list[DecisionModelPreset]:
-    """Build the ordered list of decision model presets from built-ins + `.env`.
+def default_decision_model(provider: str | None = None) -> str:
+    """Return a sensible default model for `provider`."""
+    load_env_if_available()
+    prov = (provider or default_decision_provider()).strip().lower()
+    if prov == "bifrost":
+        return os.getenv("BIFROST_DECISION_MODEL", "").strip() or DEFAULT_DECISION_MODEL
+    if prov == "gemini":
+        return "gemini-decision-1"
+    if prov == "openai":
+        return os.getenv("OPENAI_DECISION_MODEL", "").strip()
+    if prov == "azure":
+        return os.getenv("AZURE_DECISION_MODEL", "").strip()
+    return DEFAULT_DECISION_MODEL
 
-    Users can add or override presets via `BIFROST_DECISION_MODELS` in `.env`, using
-    comma-separated `alias=model` or plain `model` entries, e.g.:
-        BIFROST_DECISION_MODELS=decision-gemini=gemini/gemini-decision-1,decision-luna=azure/gpt-6-luna
-    """
+
+def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
+    if not path.is_file():
+        return []
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    section = data.get("decision")
+    if not isinstance(section, dict):
+        return []
+
+    loaded: list[DecisionModelPreset] = []
+    for alias, cfg in section.items():
+        if not isinstance(cfg, dict):
+            continue
+        model = str(cfg.get("model", "")).strip()
+        if not model:
+            continue
+        provider = str(cfg.get("provider", DEFAULT_DECISION_PROVIDER)).strip().lower()
+        short_label = model.split("/")[-1]
+        display_name = str(cfg.get("display_name", "")).strip() or (
+            f"Decision ({short_label} via {provider})"
+        )
+        description = str(cfg.get("description", "")).strip() or (
+            f"Decision model '{model}' via {provider}."
+        )
+        loaded.append(
+            DecisionModelPreset(
+                alias=str(alias).strip(),
+                display_name=display_name,
+                provider=provider,
+                model=model,
+                description=description,
+            )
+        )
+    return loaded
+
+
+def load_decision_presets(models_file: str | Path | None = None) -> list[DecisionModelPreset]:
+    """Build ordered decision model presets from built-ins, `models.toml`, and `.env`."""
     load_env_if_available()
     presets_by_alias: dict[str, DecisionModelPreset] = {
         p.alias: p for p in BUILTIN_DECISION_PRESETS
     }
 
+    # 1. Optional models.toml (explicit path, env var, or ./models.toml)
+    toml_path = (
+        Path(models_file)
+        if models_file is not None
+        else Path(os.getenv("LLM_GAME_BENCH_MODELS_FILE", DEFAULT_MODELS_FILENAME))
+    )
+    for preset in _load_toml_presets(toml_path):
+        presets_by_alias[preset.alias] = preset
+
+    # 2. Optional Bifrost comma-separated shorthand in `.env`
     raw = os.getenv("BIFROST_DECISION_MODELS", "").strip()
     if raw:
         for idx, entry in enumerate(item.strip() for item in raw.split(",") if item.strip()):
@@ -94,38 +223,56 @@ def load_decision_presets() -> list[DecisionModelPreset]:
             short_label = model.split("/")[-1]
             presets_by_alias[alias] = DecisionModelPreset(
                 alias=alias,
-                display_name=f"Decision ({short_label})",
+                display_name=f"Decision ({short_label} via bifrost)",
+                provider="bifrost",
                 model=model,
                 description=f"Decision model '{model}' via Bifrost /v1/decisions.",
             )
 
-    # Ensure the user's configured BIFROST_DECISION_MODEL is also easy to pick in UI lists
-    configured_default = default_decision_model()
-    if not any(p.model == configured_default for p in presets_by_alias.values()):
-        short_label = configured_default.split("/")[-1]
+    # Ensure configured BIFROST_DECISION_MODEL is always present for Bifrost selection
+    bifrost_default = default_decision_model("bifrost")
+    if not any(
+        p.provider == "bifrost" and p.model == bifrost_default
+        for p in presets_by_alias.values()
+    ):
+        short_label = bifrost_default.split("/")[-1]
         presets_by_alias["decision-default"] = DecisionModelPreset(
             alias="decision-default",
-            display_name=f"Decision ({short_label})",
-            model=configured_default,
-            description=f"Default decision model '{configured_default}' from BIFROST_DECISION_MODEL.",
+            display_name=f"Decision ({short_label} via bifrost)",
+            provider="bifrost",
+            model=bifrost_default,
+            description=f"Default decision model '{bifrost_default}' from BIFROST_DECISION_MODEL.",
         )
 
     return list(presets_by_alias.values())
 
 
 def parse_agent_spec(raw_spec: str) -> tuple[str, dict[str, Any]]:
-    """Parse an agent spec string such as `'decision:gemini/gemini-decision-1'`.
+    """Parse an agent spec string into `(registered_agent_name, extra_kwargs)`.
 
-    Returns `(registered_agent_name, extra_kwargs)`.
-    Plain agent names like `'expectimax-2048'` or `'decision-gemini'` pass through unchanged.
+    Supported forms:
+      - `'expectimax-2048'` -> `('expectimax-2048', {})`
+      - `'decision-gemini'` -> `('decision-gemini', {})`
+      - `'decision:gemini/gemini-decision-1'` -> `('decision', {'model': 'gemini/gemini-decision-1'})`
+      - `'decision:openai:gpt-6-luna'` -> `('decision', {'provider_name': 'openai', 'model': 'gpt-6-luna'})`
     """
     if ":" not in raw_spec:
         return raw_spec, {}
-    agent_name, model = raw_spec.split(":", 1)
+    agent_name, rest = raw_spec.split(":", 1)
     agent_name = agent_name.strip()
-    model = model.strip()
-    if not agent_name or not model:
+    rest = rest.strip()
+    if not agent_name or not rest:
         raise ValueError(
-            f"Invalid parameterized agent spec '{raw_spec}'. Expected '<agent>:<model>'."
+            f"Invalid parameterized agent spec '{raw_spec}'. "
+            "Expected '<agent>:<model>' or '<agent>:<provider>:<model>'."
         )
-    return agent_name, {"model": model}
+
+    if ":" in rest:
+        maybe_provider, maybe_model = rest.split(":", 1)
+        if maybe_provider.strip().lower() in SUPPORTED_PROVIDERS and maybe_model.strip():
+            return agent_name, {
+                "provider_name": maybe_provider.strip().lower(),
+                "model": maybe_model.strip(),
+            }
+
+    return agent_name, {"model": rest}

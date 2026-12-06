@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal, Protocol
+from abc import ABC, abstractmethod
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -24,11 +25,13 @@ class TurnContext(BaseModel):
     choices: list[ChoiceOption]
 
 
-class ContextBuilder(Protocol):
-    """Strategy interface for constructing per-turn context (stateless or stateful)."""
+class ContextBuilder(ABC):
+    """Base strategy for constructing per-turn context (stateless or history-aware)."""
 
-    def reset(self) -> None: ...
+    def reset(self) -> None:
+        """Optional hook called at the start of each match to clear turn memory."""
 
+    @abstractmethod
     def build_decision_context(
         self,
         game: Game,
@@ -36,20 +39,18 @@ class ContextBuilder(Protocol):
         candidate_actions: list[str],
         include_legal_actions: bool = True,
         feedback: list[str] | None = None,
-    ) -> TurnContext: ...
+    ) -> TurnContext:
+        """Construct the input text, instructions, and choices for the current turn."""
 
-    def record_turn(self, state: GameState, action: str | None) -> None: ...
+    def record_turn(self, state: GameState, action: str | None) -> None:
+        """Optional hook called after each turn so stateful builders can record history."""
 
 
-class StatelessContext:
+class StatelessContext(ContextBuilder):
     """System-1 stateless context: current observation + rules, zero turn history."""
 
     def __init__(self, *, observation_mode: Literal["text", "json"] = "text") -> None:
         self.observation_mode = observation_mode
-
-    def reset(self) -> None:
-        # Stateless builder keeps no turn history.
-        return
 
     def build_decision_context(
         self,
@@ -88,7 +89,3 @@ class StatelessContext:
             instructions=f"Choose the single best next action for {game.display_name}.",
             choices=[ChoiceOption(value=act) for act in candidate_actions],
         )
-
-    def record_turn(self, state: GameState, action: str | None) -> None:
-        # Hook reserved for future WindowedHistoryContext / ChatHistoryContext.
-        return

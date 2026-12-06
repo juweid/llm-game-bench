@@ -25,6 +25,7 @@ class AgentSpec:
     compatible_games: tuple[str, ...] | None = None  # None = works with all games
     is_human: bool = False
     is_preset: bool = False
+    kind: str = "classical"  # e.g. "human", "classical", "decision", "llm"
     description: str = ""
 
 

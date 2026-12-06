@@ -53,8 +53,8 @@ QMainWindow, QWidget {
 QGroupBox {
     border: 1px solid #334155;
     border-radius: 10px;
-    margin-top: 10px;
-    padding: 12px 10px 10px 10px;
+    margin-top: 8px;
+    padding: 8px 8px 6px 8px;
     font-weight: 600;
     color: #CBD5E1;
 }
@@ -63,11 +63,15 @@ QGroupBox::title {
     left: 10px;
     padding: 0 4px;
 }
+QScrollArea {
+    background-color: transparent;
+    border: none;
+}
 QComboBox, QSpinBox, QLineEdit {
     background-color: #1E293B;
     border: 1px solid #334155;
     border-radius: 6px;
-    padding: 5px 8px;
+    padding: 3px 8px;
     color: #F8FAFC;
 }
 QComboBox QLineEdit {
@@ -78,7 +82,7 @@ QPushButton {
     background-color: #1E293B;
     border: 1px solid #334155;
     border-radius: 6px;
-    padding: 6px 12px;
+    padding: 5px 10px;
     font-weight: 600;
     color: #F8FAFC;
 }
@@ -119,6 +123,7 @@ def launch_gui(
     game_name: str = "2048",
     agent_name: str = "human",
     seed: int = 42,
+    provider: str | None = None,
     model: str | None = None,
     runs_dir: str | Path = "runs",
     registry: Registry | None = None,
@@ -130,6 +135,7 @@ def launch_gui(
         initial_game=game_name,
         initial_agent=agent_name,
         initial_seed=seed,
+        initial_provider=provider,
         initial_model=model,
         runs_dir=runs_dir,
         registry=registry,

@@ -28,23 +28,25 @@ uv run llm-game-bench gui --agent expectimax-2048 --seed 42
 uv run llm-game-bench bench --game 2048 --agents random heuristic-2048 expectimax-2048 --seeds 3 --expectimax-depth 3
 ```
 
-### Decision Model Agents (via Bifrost `/v1/decisions`)
+### Decision Model Agents (Bifrost, OpenAI, Azure, or Gemini)
 
-Install the OpenAI SDK extra and configure `.env` from `.env.example`:
+Install the OpenAI SDK extra (covers Bifrost, direct OpenAI, and Azure) and/or `llm-gemini` (for direct `google-genai`), then configure `.env` from `.env.example`:
 
 ```powershell
 uv sync --extra llm-openai
+# Optional for direct Google Gemini Decisions API:
+uv sync --extra llm-gemini
 ```
 
-Run a bounded live benchmark comparing decision models (via presets or `decision:<model>`):
+Run a bounded live benchmark comparing decision models (via presets, `decision:<model>`, or `decision:<provider>:<model>`):
 
 ```powershell
-uv run llm-game-bench bench --agents decision-gemini decision:azure/gpt-6-luna --seeds 1 --max-turns 15
+uv run llm-game-bench bench --agents decision-gemini decision:openai:gpt-6-luna --seeds 1 --max-turns 15
 # Watch a decision model play live in the GUI:
-uv run llm-game-bench gui --agent decision --model gemini/gemini-decision-1 --seed 42
+uv run llm-game-bench gui --agent decision --provider bifrost --model gemini/gemini-decision-1 --seed 42
 ```
 
-Add custom model presets in `.env` via `BIFROST_DECISION_MODELS` (e.g. `decision-gemini=gemini/gemini-decision-1,decision-luna=azure/gpt-6-luna`).
+Customize named model presets across providers by copying `models.example.toml` to `models.toml` (gitignored).
 
 ### List Registered Games & Agents
 
