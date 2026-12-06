@@ -51,6 +51,7 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
         "action_space": args.action_space,
         "on_invalid_exhausted": args.invalid_policy,
         "max_retries": args.max_retries,
+        "prompt_variant": args.prompt_variant,
     }
     for raw_spec in args.agents:
         base_name, _ = parse_agent_spec(raw_spec)
@@ -101,6 +102,7 @@ def _cmd_gui(args: argparse.Namespace, reg: Registry) -> int:
         seed=args.seed,
         provider=args.provider,
         model=args.model,
+        prompt_variant=args.prompt_variant,
         runs_dir=args.output_dir,
         registry=reg,
     )
@@ -123,6 +125,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Initial decision provider (bifrost, openai, azure, gemini).",
     )
     gui_p.add_argument("--model", default=None, help="Initial model for the Decision Agent.")
+    gui_p.add_argument(
+        "--prompt-variant",
+        default="default",
+        help="Initial prompt variant for Decision/LLM agents (e.g. default, minimal, strategy, corner-tl).",
+    )
     gui_p.add_argument("--seed", type=int, default=42, help="Initial RNG seed (default: 42).")
     gui_p.add_argument("--output-dir", default="runs", help="Directory for JSONL logs.")
 
@@ -163,6 +170,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["forfeit", "random_fallback", "prob_fallback"],
         default="forfeit",
         help="Fallback behavior when a Decision Agent exhausts retries on illegal moves.",
+    )
+    bench_p.add_argument(
+        "--prompt-variant",
+        default="default",
+        help="Prompt variant for Decision/LLM agents (e.g. default, minimal, strategy, corner-tl).",
     )
     bench_p.add_argument(
         "--max-retries",

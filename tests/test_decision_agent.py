@@ -1,4 +1,4 @@
-"""Unit tests for DecisionAgent, Bifrost usage normalization, and Option C multi-model bench."""
+"""Unit tests for DecisionAgent, multimodal/multi-question providers, PromptRegistry, and CLI specs."""
 
 from __future__ import annotations
 
@@ -8,25 +8,51 @@ from types import SimpleNamespace
 import pytest
 
 from llm_game_bench.agents.llm import (
+    ChoiceAnswer,
+    ChoiceQuestion,
     ContextBuilder,
     DecisionAgent,
     DecisionRequest,
     DecisionResult,
+    GamePromptSpec,
     GeminiDecisionProvider,
+    ImagePart,
     OpenAIDecisionProvider,
+    PredicateAnswer,
+    PredicateQuestion,
+    PromptRegistry,
+    RefusalAnswer,
+    ScoreAnswer,
+    ScoreLevel,
+    ScoreQuestion,
     StatelessContext,
+    TextPart,
     build_decision_provider,
     load_decision_presets,
     parse_agent_spec,
 )
+from llm_game_bench.agents.llm.prompts import PROMPT_SPEC_2048
 from llm_game_bench.agents.llm.providers import extract_decision_usage
+from llm_game_bench.agents.llm.providers.gemini_decisions import (
+    _parse_gemini_answer,
+    _serialize_gemini_input,
+    _serialize_gemini_question,
+)
+from llm_game_bench.agents.llm.providers.openai_decisions import (
+    _parse_openai_answer,
+    _serialize_openai_input,
+    _serialize_openai_question,
+)
 from llm_game_bench.benchmark import run_benchmark_suite
+from llm_game_bench.bootstrap import build_default_prompt_registry
+from llm_game_bench.core.game import Game
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
+from llm_game_bench.core.types import GameState, MetricValue, StepResult
 from llm_game_bench.games.game_2048 import Game2048
 
 
 class FakeDecisionProvider:
-    """Deterministic fake `DecisionProvider` returning scripted responses."""
+    """Deterministic fake `DecisionProvider` returning scripted multi-question responses."""
 
     def __init__(self, responses: list[DecisionResult]) -> None:
         self._responses = list(responses)
@@ -35,18 +61,54 @@ class FakeDecisionProvider:
     def decide(self, request: DecisionRequest) -> DecisionResult:
         self.requests.append(request)
         if not self._responses:
-            # Default to picking the first offered choice so multi-turn suites finish cleanly
-            first = request.choices[0].value
+            primary = request.questions[0]
+            assert isinstance(primary, ChoiceQuestion)
+            first = primary.choices[0].value
             return DecisionResult(
-                choice=first,
-                confidence=0.9,
-                probabilities={opt.value: (0.9 if opt.value == first else 0.1) for opt in request.choices},
+                answers={
+                    primary.name: ChoiceAnswer(
+                        name=primary.name,
+                        choice=first,
+                        confidence=0.9,
+                        probabilities={
+                            opt.value: (0.9 if opt.value == first else 0.1)
+                            for opt in primary.choices
+                        },
+                    )
+                },
                 model=request.model,
                 input_tokens=150,
                 output_tokens=0,
                 latency_ms=42.0,
             )
         return self._responses.pop(0)
+
+
+def _choice_result(
+    choice: str,
+    *,
+    confidence: float = 0.8,
+    probabilities: dict[str, float] | None = None,
+    question_name: str = "next_move",
+    model: str = "gemini-decision-1",
+    input_tokens: int = 200,
+    output_tokens: int = 0,
+    latency_ms: float = 100.0,
+) -> DecisionResult:
+    return DecisionResult(
+        answers={
+            question_name: ChoiceAnswer(
+                name=question_name,
+                choice=choice,
+                confidence=confidence,
+                probabilities=probabilities or {choice: confidence},
+            )
+        },
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        latency_ms=latency_ms,
+    )
 
 
 def test_legal_mode_valid_move_and_telemetry():
@@ -61,13 +123,11 @@ def test_legal_mode_valid_move_and_telemetry():
     )
     provider = FakeDecisionProvider(
         [
-            DecisionResult(
-                choice="RIGHT",
+            _choice_result(
+                "RIGHT",
                 confidence=0.83,
                 probabilities={"RIGHT": 0.83, "UP": 0.08, "LEFT": 0.06, "DOWN": 0.03},
-                model="gemini-decision-1",
                 input_tokens=228,
-                output_tokens=0,
                 latency_ms=222.0,
             )
         ]
@@ -75,6 +135,7 @@ def test_legal_mode_valid_move_and_telemetry():
     agent = DecisionAgent(
         model="gemini/gemini-decision-1",
         provider=provider,
+        prompt_registry=build_default_prompt_registry(),
         action_space="legal",
     )
     resp = agent.select_action(game)
@@ -89,12 +150,15 @@ def test_legal_mode_valid_move_and_telemetry():
     assert resp.reasoning is not None and "RIGHT:0.83" in resp.reasoning
     assert resp.metadata["confidence"] == 0.83
     assert len(provider.requests) == 1
-    assert [c.value for c in provider.requests[0].choices] == game.legal_actions()
-    assert "Legal Actions:" in provider.requests[0].input_text
+    primary_q = provider.requests[0].questions[0]
+    assert isinstance(primary_q, ChoiceQuestion)
+    assert [c.value for c in primary_q.choices] == game.legal_actions()
+    assert isinstance(provider.requests[0].input, str)
+    assert "Legal Actions:" in provider.requests[0].input
+    assert "2048 on a 4x4 grid" in provider.requests[0].input
 
 
 def test_legal_mode_short_circuits_forced_single_move():
-    # Board where ONLY "DOWN" is legal:
     # Row 0-2 full with no horizontal merges, row 3 all zeros -> only DOWN changes the board!
     game = Game2048()
     game.load_board(
@@ -115,11 +179,10 @@ def test_legal_mode_short_circuits_forced_single_move():
     assert resp.latency_ms == 0.0
     assert resp.input_tokens == 0
     assert resp.metadata.get("forced") is True
-    assert len(provider.requests) == 0  # Never calls API with <2 choices
+    assert len(provider.requests) == 0
 
 
 def test_all_mode_retries_with_feedback_then_succeeds():
-    # Board where UP is illegal, DOWN is legal
     game = Game2048()
     game.load_board(
         [
@@ -131,15 +194,15 @@ def test_all_mode_retries_with_feedback_then_succeeds():
     )
     provider = FakeDecisionProvider(
         [
-            DecisionResult(
-                choice="UP",
+            _choice_result(
+                "UP",
                 confidence=0.70,
                 probabilities={"UP": 0.70, "DOWN": 0.20, "LEFT": 0.05, "RIGHT": 0.05},
                 input_tokens=200,
                 latency_ms=100.0,
             ),
-            DecisionResult(
-                choice="DOWN",
+            _choice_result(
+                "DOWN",
                 confidence=0.95,
                 probabilities={"DOWN": 0.95, "UP": 0.02, "LEFT": 0.02, "RIGHT": 0.01},
                 input_tokens=230,
@@ -150,6 +213,7 @@ def test_all_mode_retries_with_feedback_then_succeeds():
     agent = DecisionAgent(
         model="gemini/gemini-decision-1",
         provider=provider,
+        prompt_registry=build_default_prompt_registry(),
         action_space="all",
         max_retries=2,
         on_invalid_exhausted="forfeit",
@@ -163,10 +227,14 @@ def test_all_mode_retries_with_feedback_then_succeeds():
     assert resp.input_tokens == 430
     assert resp.latency_ms == 210.0
     assert len(provider.requests) == 2
-    assert "Legal Actions:" not in provider.requests[0].input_text
-    assert "Legal Actions:" not in provider.requests[1].input_text
-    assert "ILLEGAL" in provider.requests[1].input_text
-    assert [c.value for c in provider.requests[0].choices] == ["UP", "DOWN", "LEFT", "RIGHT"]
+    assert isinstance(provider.requests[0].input, str)
+    assert isinstance(provider.requests[1].input, str)
+    assert "Legal Actions:" not in provider.requests[0].input
+    assert "Legal Actions:" not in provider.requests[1].input
+    assert "ILLEGAL" in provider.requests[1].input
+    primary_q = provider.requests[0].questions[0]
+    assert isinstance(primary_q, ChoiceQuestion)
+    assert [c.value for c in primary_q.choices] == ["UP", "DOWN", "LEFT", "RIGHT"]
 
 
 def test_retries_exhausted_policies():
@@ -182,8 +250,8 @@ def test_retries_exhausted_policies():
     )
     assert set(game.legal_actions()) == {"DOWN", "RIGHT"}
 
-    bad_result = DecisionResult(
-        choice="UP",
+    bad_result = _choice_result(
+        "UP",
         confidence=0.55,
         probabilities={"UP": 0.55, "RIGHT": 0.30, "DOWN": 0.10, "LEFT": 0.05},
         input_tokens=100,
@@ -234,8 +302,223 @@ def test_retries_exhausted_policies():
     assert r_rand.invalid_attempts == 2
 
 
+def test_multi_question_extra_answers_logged_in_metadata():
+    game = Game2048()
+    game.reset(seed=42)
+
+    spec_with_extras = GamePromptSpec(
+        system_rules=PROMPT_SPEC_2048.system_rules,
+        action_question_name="next_move",
+        action_instructions=PROMPT_SPEC_2048.action_instructions,
+        action_descriptions=PROMPT_SPEC_2048.action_descriptions,
+        extra_questions=[
+            PredicateQuestion(
+                name="is_danger",
+                instructions="Is the board close to deadlock?",
+                true_description="Very few empty cells or trapped high tile.",
+                false_description="Plenty of room and merges available.",
+            ),
+            ScoreQuestion(
+                name="board_health",
+                instructions="Rate the strategic health of the board.",
+                levels=[
+                    ScoreLevel(label="poor", description="Disorganized"),
+                    ScoreLevel(label="good", description="Monotonic corner build"),
+                ],
+            ),
+        ],
+    )
+
+    provider = FakeDecisionProvider(
+        [
+            DecisionResult(
+                answers={
+                    "next_move": ChoiceAnswer(
+                        name="next_move",
+                        choice="LEFT",
+                        confidence=0.65,
+                        probabilities={"LEFT": 0.65, "UP": 0.35},
+                    ),
+                    "is_danger": PredicateAnswer(
+                        name="is_danger",
+                        probability=0.12,
+                        confidence=0.88,
+                    ),
+                    "board_health": ScoreAnswer(
+                        name="board_health",
+                        score=0.82,
+                        confidence=0.82,
+                        probabilities={"poor": 0.18, "good": 0.82},
+                    ),
+                },
+                model="test-model",
+                input_tokens=300,
+                latency_ms=90.0,
+            )
+        ]
+    )
+
+    agent = DecisionAgent(
+        model="test-model",
+        provider=provider,
+        prompt_override=spec_with_extras,
+        action_space="legal",
+    )
+    resp = agent.select_action(game)
+
+    assert resp.action == "LEFT"
+    assert len(provider.requests[0].questions) == 3
+    extras = resp.metadata["extra_answers"]
+    assert isinstance(extras, dict)
+    assert extras["is_danger"]["probability"] == 0.12
+    assert extras["board_health"]["score"] == 0.82
+
+
+def test_multimodal_and_multi_question_provider_serialization():
+    img = ImagePart(data_base64="AAAA", mime_type="image/png", detail="high")
+    parts = [TextPart(text="Board rules"), img]
+
+    # OpenAI input serialization
+    oai_input = _serialize_openai_input(parts)
+    assert oai_input == [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Board rules"},
+                {
+                    "type": "input_image",
+                    "image_url": "data:image/png;base64,AAAA",
+                    "detail": "high",
+                },
+            ],
+        }
+    ]
+
+    # Gemini input serialization
+    gem_input = _serialize_gemini_input(parts)
+    assert gem_input == [
+        {"type": "text", "text": "Board rules"},
+        {"type": "image", "mime_type": "image/png", "data": "AAAA"},
+    ]
+
+    # Question serialization across all 3 question types
+    pred_q = PredicateQuestion(
+        name="in_check",
+        instructions="Is the king in danger?",
+        true_description="Yes",
+        false_description="No",
+    )
+    score_q = ScoreQuestion(
+        name="eval",
+        instructions="Rate position.",
+        levels=[ScoreLevel(label="bad", description="Losing"), ScoreLevel(label="good", description="Winning")],
+    )
+    assert _serialize_openai_question(pred_q) == {
+        "type": "predicate",
+        "name": "in_check",
+        "instructions": "Is the king in danger?",
+    }
+    assert _serialize_gemini_question(pred_q) == {
+        "type": "noul",
+        "instructions": "Is the king in danger?",
+        "criteria": {"true_description": "Yes", "false_description": "No"},
+    }
+    assert _serialize_openai_question(score_q)["type"] == "score"
+    assert _serialize_gemini_question(score_q) == {
+        "type": "score",
+        "instructions": "Rate position.",
+        "criteria": ["Losing", "Winning"],
+    }
+
+    # Answer parsing for both OpenAI and Gemini
+    oai_pred = _parse_openai_answer(SimpleNamespace(type="predicate", name="in_check", probability=0.2), "in_check")
+    assert isinstance(oai_pred, PredicateAnswer) and oai_pred.probability == 0.2
+    oai_refusal = _parse_openai_answer(SimpleNamespace(type="refusal", name="q"), "q")
+    assert isinstance(oai_refusal, RefusalAnswer)
+
+    gem_noul = _parse_gemini_answer("in_check", SimpleNamespace(type="noul", noul=0.75, confidence=0.75), pred_q)
+    assert isinstance(gem_noul, PredicateAnswer) and gem_noul.probability == 0.75
+    gem_score = _parse_gemini_answer(
+        "eval",
+        SimpleNamespace(type="score", score=0.8, confidence=0.8, probabilities={"0": 0.2, "1": 0.8}),
+        score_q,
+    )
+    assert isinstance(gem_score, ScoreAnswer)
+    assert gem_score.probabilities == {"bad": 0.2, "good": 0.8}
+
+
+def test_case_sensitive_game_and_max_choice_guard():
+    class TinyCaseGame(Game[int]):
+        name = "tiny-case"
+        display_name = "Tiny Case Game"
+        action_space = ("Bxc4", "bxc4")
+        case_sensitive_actions = True
+
+        def reset(self, seed: int | None = None) -> GameState[int]:
+            return GameState(
+                game=self.name,
+                board=0,
+                score=0,
+                turn=0,
+                is_over=False,
+                legal_actions=list(self.action_space),
+            )
+
+        def get_state(self) -> GameState[int]:
+            return GameState(
+                game=self.name,
+                board=0,
+                score=0,
+                turn=0,
+                is_over=False,
+                legal_actions=list(self.action_space),
+            )
+
+        def legal_actions(self) -> list[str]:
+            return ["Bxc4", "bxc4"]
+
+        def step(self, action: str) -> StepResult[int]:
+            return StepResult(state=self.get_state(), reward=0.0, done=True)
+
+        def is_over(self) -> bool:
+            return False
+
+        def has_won(self) -> bool:
+            return False
+
+        def get_metrics(self) -> dict[str, MetricValue]:
+            return {}
+
+        def format_observation(self, mode: str = "text", *, include_legal_actions: bool = True) -> str:
+            return "state=0"
+
+        def clone(self) -> TinyCaseGame:
+            return TinyCaseGame()
+
+    g = TinyCaseGame()
+    assert g.resolve_action("bxc4", g.legal_actions()) == "bxc4"
+    assert g.resolve_action("Bxc4", g.legal_actions()) == "Bxc4"
+    assert g.resolve_action("BXC4", g.legal_actions()) is None
+
+    provider = FakeDecisionProvider([_choice_result("bxc4", probabilities={"bxc4": 0.7, "Bxc4": 0.3})])
+    agent = DecisionAgent(model="test-model", provider=provider, action_space="legal")
+    resp = agent.select_action(g)
+    assert resp.action == "bxc4"
+
+    # >255 candidate actions raises a clear ValueError
+    class HugeActionGame(TinyCaseGame):
+        name = "huge-game"
+        action_space = tuple(f"M{i}" for i in range(300))
+
+        def legal_actions(self) -> list[str]:
+            return list(self.action_space)
+
+    with pytest.raises(ValueError, match="255"):
+        agent.select_action(HugeActionGame())
+
+
 def test_extract_decision_usage_handles_bifrost_and_openai_shapes():
-    # Bifrost shape (input_tokens=None, prompt_tokens in model_extra)
     bifrost_usage = SimpleNamespace(
         input_tokens=None,
         output_tokens=None,
@@ -244,7 +527,6 @@ def test_extract_decision_usage_handles_bifrost_and_openai_shapes():
     )
     assert extract_decision_usage(bifrost_usage) == (228, 0)
 
-    # Direct OpenAI shape
     openai_usage = SimpleNamespace(
         input_tokens=310,
         output_tokens=0,
@@ -268,19 +550,23 @@ def test_parse_agent_spec_and_multi_model_benchmark_suite(tmp_path: Path):
         "decision",
         {"provider_name": "gemini", "model": "gemini-decision-1"},
     )
-    # Non-provider prefix with colon in model tag falls back to model string
     assert parse_agent_spec("decision:ollama/qwen:7b") == (
         "decision",
         {"model": "ollama/qwen:7b"},
     )
 
+    prompts = build_default_prompt_registry()
     reg = Registry()
-    reg.register_game(GameSpec(name="2048", display_name="2048", factory=Game2048))
+    reg.register_game(GameSpec(name=Game2048.name, display_name=Game2048.display_name, factory=Game2048))
     reg.register_agent(
         AgentSpec(
             name="decision",
             display_name="Decision Agent",
-            factory=lambda **kw: DecisionAgent(provider=FakeDecisionProvider([]), **kw),
+            factory=lambda **kw: DecisionAgent(
+                provider=FakeDecisionProvider([]),
+                prompt_registry=prompts,
+                **kw,
+            ),
             kind="decision",
         )
     )
@@ -295,6 +581,7 @@ def test_parse_agent_spec_and_multi_model_benchmark_suite(tmp_path: Path):
         output_dir=tmp_path,
         save_logs=True,
         max_turns=5,
+        agent_kwargs={"decision": {"prompt_variant": "corner-tl"}},
         registry=reg,
     )
     assert len(summaries) == 2
@@ -302,10 +589,20 @@ def test_parse_agent_spec_and_multi_model_benchmark_suite(tmp_path: Path):
     models = {agg.model for agg in aggregates}
     assert models == {"gemini/gemini-decision-1", "gpt-6-luna"}
     assert all(agg.total_tokens > 0 for agg in aggregates)
+    assert all(s.agent_config.get("prompt_variant") == "corner-tl" for s in summaries)
+    assert {s.agent_config.get("provider") for s in summaries} == {"bifrost", "openai"}
 
 
-def test_models_toml_presets_provider_factory_and_context_abc(tmp_path: Path):
+def test_models_toml_presets_provider_factory_and_prompt_registry(tmp_path: Path):
     assert issubclass(StatelessContext, ContextBuilder)
+
+    preg = PromptRegistry()
+    preg.register("2048", PROMPT_SPEC_2048)
+    alt = PROMPT_SPEC_2048.model_copy(update={"system_rules": "Pin top-left corner."})
+    preg.register("2048", alt, variant="corner")
+    assert preg.list_variants("2048") == ["corner", "default"]
+    assert preg.resolve(Game2048(), variant="corner").system_rules == "Pin top-left corner."
+    assert preg.resolve(Game2048(), variant="missing").system_rules == PROMPT_SPEC_2048.system_rules
 
     models_toml = tmp_path / "models.toml"
     models_toml.write_text(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from llm_game_bench.core.game import Game
-from llm_game_bench.core.types import AgentResponse, RunSummary
+from llm_game_bench.core.types import AgentResponse, MetricValue, RunSummary
 
 
 class Agent(ABC):
@@ -22,6 +22,10 @@ class Agent(ABC):
     @abstractmethod
     def select_action(self, game: Game) -> AgentResponse:
         """Choose the next action given the current game instance."""
+
+    def get_config(self) -> dict[str, MetricValue]:
+        """Return serializable agent configuration parameters saved in `summary.json`."""
+        return {}
 
     def on_game_end(self, summary: RunSummary) -> None:
         """Optional hook called once a match concludes."""

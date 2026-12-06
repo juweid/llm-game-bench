@@ -125,6 +125,7 @@ def launch_gui(
     seed: int = 42,
     provider: str | None = None,
     model: str | None = None,
+    prompt_variant: str = "default",
     runs_dir: str | Path = "runs",
     registry: Registry | None = None,
 ) -> int:
@@ -137,6 +138,7 @@ def launch_gui(
         initial_seed=seed,
         initial_provider=provider,
         initial_model=model,
+        initial_prompt_variant=prompt_variant,
         runs_dir=runs_dir,
         registry=registry,
     )

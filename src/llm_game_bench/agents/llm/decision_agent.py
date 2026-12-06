@@ -12,44 +12,83 @@ from llm_game_bench.agents.llm.config import (
     default_decision_provider,
 )
 from llm_game_bench.agents.llm.context import ContextBuilder, StatelessContext
+from llm_game_bench.agents.llm.prompts.base import GamePromptSpec, PromptRegistry
 from llm_game_bench.agents.llm.providers.base import (
+    MAX_DECISION_CHOICES,
+    ChoiceAnswer,
     DecisionProvider,
     DecisionRequest,
     DecisionResult,
+    PredicateAnswer,
+    ScoreAnswer,
 )
 from llm_game_bench.agents.llm.providers.factory import build_decision_provider
 from llm_game_bench.core.agent import Agent
 from llm_game_bench.core.game import Game
-from llm_game_bench.core.types import AgentResponse
+from llm_game_bench.core.types import AgentResponse, MetricValue
 
 type ActionSpaceMode = Literal["legal", "all"]
 type InvalidExhaustedPolicy = Literal["forfeit", "random_fallback", "prob_fallback"]
 
 
-def _format_prob_summary(result: DecisionResult) -> str:
-    if not result.probabilities:
-        return f"conf={result.confidence:.2f}"
-    ordered = sorted(result.probabilities.items(), key=lambda kv: kv[1], reverse=True)
+def _format_prob_summary(answer: ChoiceAnswer) -> str:
+    if not answer.probabilities:
+        return f"conf={answer.confidence:.2f}"
+    ordered = sorted(answer.probabilities.items(), key=lambda kv: kv[1], reverse=True)
     probs_str = " ".join(f"{k}:{v:.2f}" for k, v in ordered)
-    return f"conf={result.confidence:.2f} | {probs_str}"
+    return f"conf={answer.confidence:.2f} | {probs_str}"
 
 
 def _best_legal_from_probabilities(
-    probabilities: dict[str, float], legal_actions: list[str]
+    game: Game,
+    probabilities: dict[str, float],
+    legal_actions: list[str],
 ) -> str | None:
     best_action: str | None = None
     best_prob = -1.0
-    legal_set = {a.upper(): a for a in legal_actions}
     for raw_action, prob in probabilities.items():
-        canonical = legal_set.get(raw_action.strip().upper())
+        canonical = game.resolve_action(raw_action, legal_actions)
         if canonical is not None and prob > best_prob:
             best_prob = prob
             best_action = canonical
     return best_action
 
 
+def _extract_extra_answers(
+    result: DecisionResult,
+    primary_question_name: str,
+) -> dict[str, JsonValue]:
+    extras: dict[str, JsonValue] = {}
+    for name, ans in result.answers.items():
+        if name == primary_question_name:
+            continue
+        if isinstance(ans, ChoiceAnswer):
+            extras[name] = {
+                "type": "choice",
+                "choice": ans.choice,
+                "confidence": ans.confidence,
+                "probabilities": dict(ans.probabilities),
+            }
+        elif isinstance(ans, PredicateAnswer):
+            extras[name] = {
+                "type": "predicate",
+                "probability": ans.probability,
+                "confidence": ans.confidence,
+            }
+        elif isinstance(ans, ScoreAnswer):
+            extras[name] = {
+                "type": "score",
+                "score": ans.score,
+                "confidence": ans.confidence,
+                "probabilities": dict(ans.probabilities),
+            }
+        else:
+            extras[name] = {"type": "refusal"}
+    return extras
+
+
 class DecisionAgent(Agent):
-    """Plays games by querying a calibrated Decision Model via `DecisionProvider`."""
+    """Plays discrete-choice games by querying a calibrated `DecisionProvider`."""
 
     def __init__(
         self,
@@ -58,6 +97,9 @@ class DecisionAgent(Agent):
         provider_name: str | None = None,
         provider: DecisionProvider | None = None,
         context_builder: ContextBuilder | None = None,
+        prompt_registry: PromptRegistry | None = None,
+        prompt_variant: str = "default",
+        prompt_override: GamePromptSpec | None = None,
         action_space: ActionSpaceMode = "legal",
         max_retries: int = 3,
         on_invalid_exhausted: InvalidExhaustedPolicy = "forfeit",
@@ -76,13 +118,31 @@ class DecisionAgent(Agent):
 
         self.provider: DecisionProvider = provider or build_decision_provider(resolved_provider)
         self.context_builder: ContextBuilder = context_builder or StatelessContext(
-            observation_mode=observation_mode
+            observation_mode=observation_mode,
+            prompt_registry=prompt_registry,
+            prompt_variant=prompt_variant,
+            prompt_override=prompt_override,
         )
         self.action_space: ActionSpaceMode = action_space
         self.max_retries = max(0, max_retries)
         self.on_invalid_exhausted: InvalidExhaustedPolicy = on_invalid_exhausted
         self._base_seed = seed
         self._rng = random.Random(seed)
+
+    def get_config(self) -> dict[str, MetricValue]:
+        cfg: dict[str, MetricValue] = {
+            "provider": self.provider_name,
+            "action_space": self.action_space,
+            "invalid_policy": self.on_invalid_exhausted,
+            "max_retries": self.max_retries,
+        }
+        prompt_variant = getattr(self.context_builder, "prompt_variant", None)
+        if isinstance(prompt_variant, str):
+            cfg["prompt_variant"] = prompt_variant
+        observation_mode = getattr(self.context_builder, "observation_mode", None)
+        if isinstance(observation_mode, str):
+            cfg["observation_mode"] = observation_mode
+        return cfg
 
     def on_game_start(self, game_name: str, seed: int | None) -> None:
         self.context_builder.reset()
@@ -105,7 +165,7 @@ class DecisionAgent(Agent):
                 reasoning="No legal actions available.",
             )
 
-        # OpenAI-compatible Decisions API requires >= 2 choices; also nothing to decide.
+        # Decisions API requires >= 2 choices; also nothing to decide on a forced move.
         if self.action_space == "legal" and len(legal) == 1:
             forced = legal[0]
             self.context_builder.record_turn(game.get_state(), forced)
@@ -135,13 +195,21 @@ class DecisionAgent(Agent):
                 },
             )
 
-        legal_lookup = {a.upper(): a for a in legal}
+        if len(candidates) > MAX_DECISION_CHOICES:
+            raise ValueError(
+                f"Game '{game.name}' has {len(candidates)} candidate actions in "
+                f"action_space={self.action_space!r}, exceeding the Decisions API limit of "
+                f"{MAX_DECISION_CHOICES}. Use action_space='legal' or a generative LLM agent."
+            )
+
         feedback: list[str] = []
         total_latency_ms = 0.0
         total_input_tokens = 0
         total_output_tokens = 0
         invalid_attempts = 0
         last_result: DecisionResult | None = None
+        last_primary: ChoiceAnswer | None = None
+        last_primary_name = "next_move"
 
         for _attempt in range(self.max_retries + 1):
             turn_ctx = self.context_builder.build_decision_context(
@@ -150,11 +218,11 @@ class DecisionAgent(Agent):
                 include_legal_actions=(self.action_space == "legal"),
                 feedback=feedback or None,
             )
+            last_primary_name = turn_ctx.primary_question_name
             request = DecisionRequest(
                 model=self.model_name,
-                input_text=turn_ctx.input_text,
-                instructions=turn_ctx.instructions,
-                choices=turn_ctx.choices,
+                input=turn_ctx.input,
+                questions=turn_ctx.questions,
             )
             result = self.provider.decide(request)
             last_result = result
@@ -162,24 +230,30 @@ class DecisionAgent(Agent):
             total_input_tokens += result.input_tokens
             total_output_tokens += result.output_tokens
 
-            canonical: str | None = None
-            if not result.refused and result.choice is not None:
-                canonical = legal_lookup.get(result.choice.strip().upper())
+            primary_choice = result.get_choice(turn_ctx.primary_question_name)
+            last_primary = primary_choice
 
-            if canonical is not None:
+            canonical: str | None = None
+            if primary_choice is not None:
+                canonical = game.resolve_action(primary_choice.choice, legal)
+
+            if canonical is not None and primary_choice is not None:
                 self.context_builder.record_turn(game.get_state(), canonical)
                 meta: dict[str, JsonValue] = {
                     "provider": self.provider_name,
                     "model": result.model or self.model_name,
                     "action_space": self.action_space,
-                    "confidence": result.confidence,
-                    "probabilities": dict(result.probabilities),
+                    "confidence": primary_choice.confidence,
+                    "probabilities": dict(primary_choice.probabilities),
                     **result.metadata,
                 }
+                extras = _extract_extra_answers(result, turn_ctx.primary_question_name)
+                if extras:
+                    meta["extra_answers"] = extras
                 return AgentResponse(
                     action=canonical,
                     latency_ms=round(total_latency_ms, 3),
-                    reasoning=_format_prob_summary(result),
+                    reasoning=_format_prob_summary(primary_choice),
                     input_tokens=total_input_tokens,
                     output_tokens=total_output_tokens,
                     invalid_attempts=invalid_attempts,
@@ -190,15 +264,12 @@ class DecisionAgent(Agent):
                 )
 
             invalid_attempts += 1
-            if result.refused:
+            if primary_choice is None:
                 feedback.append(
                     "Previous attempt returned a refusal. You must select one of the provided actions."
                 )
             else:
-                feedback.append(
-                    f"Action '{result.choice}' is ILLEGAL on this board (it does not change the state). "
-                    f"Do NOT choose '{result.choice}'. Pick a different direction that moves or merges at least one tile."
-                )
+                feedback.append(game.explain_illegal_action(primary_choice.choice))
 
         # Retries exhausted — apply configured policy
         base_meta: dict[str, JsonValue] = {
@@ -207,15 +278,19 @@ class DecisionAgent(Agent):
             "action_space": self.action_space,
             "invalid_policy": self.on_invalid_exhausted,
         }
+        if last_primary is not None:
+            base_meta["confidence"] = last_primary.confidence
+            base_meta["probabilities"] = dict(last_primary.probabilities)
         if last_result is not None:
-            base_meta["confidence"] = last_result.confidence
-            base_meta["probabilities"] = dict(last_result.probabilities)
             base_meta.update(last_result.metadata)
+            extras = _extract_extra_answers(last_result, last_primary_name)
+            if extras:
+                base_meta["extra_answers"] = extras
 
         if self.on_invalid_exhausted == "prob_fallback":
             fallback_action = (
-                _best_legal_from_probabilities(last_result.probabilities, legal)
-                if last_result is not None
+                _best_legal_from_probabilities(game, last_primary.probabilities, legal)
+                if last_primary is not None
                 else None
             )
             used_prob_rank = fallback_action is not None

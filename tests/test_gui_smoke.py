@@ -85,10 +85,17 @@ def test_decision_agent_controls_and_model_selection(tmp_path: Path):
     assert not win.model_combo.isEditable()
     assert not win.action_space_combo.isHidden()
     assert not win.invalid_policy_combo.isHidden()
+    assert not win.prompt_variant_combo.isHidden()
+    assert win.prompt_variant_combo.findData("strategy") >= 0
     assert win.provider_combo.currentData() == "openai"
     assert win._agent is not None
     assert getattr(win._agent, "provider_name", None) == "openai"
     assert win._agent.model_name == "gpt-6-luna"
+
+    # Switching prompt variant updates the active DecisionAgent's ContextBuilder
+    strat_idx = win.prompt_variant_combo.findData("strategy")
+    win.prompt_variant_combo.setCurrentIndex(strat_idx)
+    assert getattr(win._agent.context_builder, "prompt_variant", None) == "strategy"
 
     # Switching provider to gemini refreshes the model dropdown to Gemini defaults
     gem_idx = win.provider_combo.findData("gemini")
@@ -103,6 +110,7 @@ def test_decision_agent_controls_and_model_selection(tmp_path: Path):
     win.agent_combo.setCurrentIndex(human_idx)
     assert win.provider_combo.isHidden()
     assert win.model_combo.isHidden()
+    assert win.prompt_variant_combo.isHidden()
     win.close()
 
 

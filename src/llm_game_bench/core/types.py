@@ -94,4 +94,5 @@ class RunSummary(BaseModel):
     p95_latency_ms: float = 0.0
     total_input_tokens: int = 0
     total_output_tokens: int = 0
+    agent_config: dict[str, MetricValue] = Field(default_factory=dict)
     game_metrics: dict[str, MetricValue] = Field(default_factory=dict)

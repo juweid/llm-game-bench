@@ -11,7 +11,7 @@ import time
 
 from llm_game_bench.core.agent import Agent
 from llm_game_bench.core.game import Game
-from llm_game_bench.core.types import AgentResponse
+from llm_game_bench.core.types import AgentResponse, MetricValue
 from llm_game_bench.games.game_2048.engine import Game2048
 from llm_game_bench.games.game_2048.heuristics import (
     ROW_MASK,
@@ -44,6 +44,11 @@ class Expectimax2048Agent(Agent):
         self.cprob_thresh = cprob_thresh
         self._nodes = 0
         self._cache: dict[int, tuple[int, float]] = {}
+
+    def get_config(self) -> dict[str, MetricValue]:
+        return {
+            "depth": self.fixed_depth if self.fixed_depth is not None else f"adaptive({self.min_depth}-{self.max_depth})",
+        }
 
     def _choose_depth(self, bb: int) -> int:
         if self.fixed_depth is not None:

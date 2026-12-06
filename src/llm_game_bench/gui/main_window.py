@@ -39,7 +39,7 @@ from llm_game_bench.agents.llm.config import (
 )
 
 from llm_game_bench.benchmark.logger import JSONLRunLogger
-from llm_game_bench.bootstrap import build_default_registry
+from llm_game_bench.bootstrap import build_default_prompt_registry, build_default_registry
 from llm_game_bench.core.agent import Agent
 from llm_game_bench.core.game import Game
 from llm_game_bench.core.registry import Registry
@@ -86,6 +86,7 @@ class WorkbenchWindow(QMainWindow):
         initial_seed: int = 42,
         initial_provider: str | None = None,
         initial_model: str | None = None,
+        initial_prompt_variant: str = "default",
         runs_dir: str | Path = "runs",
         registry: Registry | None = None,
     ) -> None:
@@ -123,12 +124,14 @@ class WorkbenchWindow(QMainWindow):
         self._step_timer.timeout.connect(self._request_ai_move)
 
         self._decision_presets: list[DecisionModelPreset] = load_decision_presets()
+        self._prompt_registry = build_default_prompt_registry()
         self._build_ui()
         self._populate_selectors(
             initial_game=initial_game,
             initial_agent=initial_agent,
             initial_provider=initial_provider,
             initial_model=initial_model,
+            initial_prompt_variant=initial_prompt_variant,
         )
         self.seed_spin.setValue(initial_seed)
         self.start_new_game()
@@ -264,23 +267,29 @@ class WorkbenchWindow(QMainWindow):
         cfg_grid.addWidget(self.action_space_label, 5, 0)
         cfg_grid.addWidget(self._decision_rules_widget, 5, 1, 1, 2)
 
-        cfg_grid.addWidget(QLabel("Seed:"), 6, 0)
+        self.prompt_variant_label = QLabel("Prompt:")
+        self.prompt_variant_combo = _configure_sidebar_combo(QComboBox())
+        self.prompt_variant_combo.currentIndexChanged.connect(self._on_decision_config_changed)
+        cfg_grid.addWidget(self.prompt_variant_label, 6, 0)
+        cfg_grid.addWidget(self.prompt_variant_combo, 6, 1, 1, 2)
+
+        cfg_grid.addWidget(QLabel("Seed:"), 7, 0)
         self.seed_spin = QSpinBox()
         self.seed_spin.setRange(0, 999_999_999)
-        cfg_grid.addWidget(self.seed_spin, 6, 1)
+        cfg_grid.addWidget(self.seed_spin, 7, 1)
 
         self.rand_seed_btn = QPushButton("Random")
         self.rand_seed_btn.clicked.connect(self._randomize_seed)
-        cfg_grid.addWidget(self.rand_seed_btn, 6, 2)
+        cfg_grid.addWidget(self.rand_seed_btn, 7, 2)
 
         self.save_logs_chk = QCheckBox("Save JSONL logs to runs/")
         self.save_logs_chk.setChecked(True)
-        cfg_grid.addWidget(self.save_logs_chk, 7, 0, 1, 3)
+        cfg_grid.addWidget(self.save_logs_chk, 8, 0, 1, 3)
 
         self.new_game_btn = QPushButton("New Game")
         self.new_game_btn.setObjectName("PrimaryButton")
         self.new_game_btn.clicked.connect(self.start_new_game)
-        cfg_grid.addWidget(self.new_game_btn, 8, 0, 1, 3)
+        cfg_grid.addWidget(self.new_game_btn, 9, 0, 1, 3)
 
         right_col.addWidget(cfg_box)
 
@@ -397,6 +406,27 @@ class WorkbenchWindow(QMainWindow):
             self.model_combo.setEnabled(True)
         self.model_combo.blockSignals(False)
 
+    def _populate_prompt_variants_for_game(
+        self,
+        game_name: str,
+        *,
+        selected_variant: str | None = None,
+    ) -> None:
+        self.prompt_variant_combo.blockSignals(True)
+        self.prompt_variant_combo.clear()
+        variants = self._prompt_registry.list_variants(game_name) or ["default"]
+        # Put "default" first for clean UX, followed by named variants alphabetically
+        ordered = (["default"] if "default" in variants else []) + [
+            v for v in variants if v != "default"
+        ]
+        for variant in ordered:
+            self.prompt_variant_combo.addItem(variant, userData=variant)
+        if selected_variant:
+            idx = self.prompt_variant_combo.findData(selected_variant)
+            if idx >= 0:
+                self.prompt_variant_combo.setCurrentIndex(idx)
+        self.prompt_variant_combo.blockSignals(False)
+
     def _populate_selectors(
         self,
         *,
@@ -404,6 +434,7 @@ class WorkbenchWindow(QMainWindow):
         initial_agent: str,
         initial_provider: str | None = None,
         initial_model: str | None = None,
+        initial_prompt_variant: str = "default",
     ) -> None:
         self.game_combo.blockSignals(True)
         self.game_combo.clear()
@@ -437,6 +468,10 @@ class WorkbenchWindow(QMainWindow):
             self.provider_combo.currentData() or resolved_provider,
             selected_model=selected_model,
         )
+        self._populate_prompt_variants_for_game(
+            self.game_combo.currentData() or initial_game,
+            selected_variant=initial_prompt_variant,
+        )
         self._refresh_agents_for_game(preferred_agent=resolved_agent)
 
     def _refresh_agents_for_game(self, preferred_agent: str | None = None) -> None:
@@ -454,6 +489,8 @@ class WorkbenchWindow(QMainWindow):
     # ------------------------------------------------------------------ Match lifecycle
 
     def _on_game_changed(self) -> None:
+        game_name = self.game_combo.currentData() or "2048"
+        self._populate_prompt_variants_for_game(game_name)
         self._refresh_agents_for_game()
         self.start_new_game()
 
@@ -513,6 +550,9 @@ class WorkbenchWindow(QMainWindow):
             agent_kwargs["on_invalid_exhausted"] = (
                 self.invalid_policy_combo.currentData() or "forfeit"
             )
+            agent_kwargs["prompt_variant"] = (
+                self.prompt_variant_combo.currentData() or "default"
+            )
         self._agent = self._registry.create_agent(agent_name, **agent_kwargs)
         state = self._game.reset(seed=self._seed)
         self._agent.on_game_start(self._game.name, self._seed)
@@ -529,6 +569,8 @@ class WorkbenchWindow(QMainWindow):
             self.model_combo,
             self.action_space_label,
             self._decision_rules_widget,
+            self.prompt_variant_label,
+            self.prompt_variant_combo,
         ):
             widget.setVisible(is_decision)
 

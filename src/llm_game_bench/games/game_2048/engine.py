@@ -286,6 +286,12 @@ class Game2048(Game[Board]):
             lines.append(f"Legal Actions: {', '.join(self.legal_actions())}")
         return "\n".join(lines)
 
+    def explain_illegal_action(self, action: str) -> str:
+        return (
+            f"Action '{action}' is ILLEGAL on this board (it does not change the state). "
+            f"Do NOT choose '{action}'. Pick a different direction that moves or merges at least one tile."
+        )
+
     def clone(self) -> Game2048:
         copy = Game2048.__new__(Game2048)
         copy.size = self.size

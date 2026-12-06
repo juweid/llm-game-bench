@@ -1,4 +1,4 @@
-"""Composition root: builds the default Registry of built-in games and agents."""
+"""Composition root: builds the default Registry of built-in games, prompts, and agents."""
 
 from __future__ import annotations
 
@@ -12,19 +12,29 @@ from llm_game_bench.agents import (
     RandomAgent,
 )
 from llm_game_bench.agents.llm.config import load_decision_presets
+from llm_game_bench.agents.llm.prompts import PROMPT_VARIANTS_2048, PromptRegistry
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
 from llm_game_bench.games import Game2048
+
+
+def build_default_prompt_registry() -> PromptRegistry:
+    """Create a fresh PromptRegistry populated with built-in per-game prompt specs."""
+    prompts = PromptRegistry()
+    for variant, spec in PROMPT_VARIANTS_2048.items():
+        prompts.register(Game2048.name, spec, variant=variant)
+    return prompts
 
 
 def build_default_registry() -> Registry:
     """Create a fresh Registry populated with all built-in games and agents."""
     reg = Registry()
+    prompts = build_default_prompt_registry()
 
     # ---- Built-in Games ----
     reg.register_game(
         GameSpec(
-            name="2048",
-            display_name="2048",
+            name=Game2048.name,
+            display_name=Game2048.display_name,
             factory=Game2048,
             description="Classic 4x4 sliding-tile puzzle with deterministic seeded spawns.",
         )
@@ -57,7 +67,7 @@ def build_default_registry() -> Registry:
             name="heuristic-2048",
             display_name="Heuristic (1-ply)",
             factory=Heuristic2048Agent,
-            compatible_games=("2048",),
+            compatible_games=(Game2048.name,),
             kind="classical",
             description="Fast 1-ply lookahead using 2048 monotonicity, empty-cell, and merge heuristics.",
         )
@@ -67,7 +77,7 @@ def build_default_registry() -> Registry:
             name="expectimax-2048",
             display_name="Expectimax (Optimal Solver)",
             factory=Expectimax2048Agent,
-            compatible_games=("2048",),
+            compatible_games=(Game2048.name,),
             kind="classical",
             description="Depth-limited Expectimax search with probability pruning and transposition caching.",
         )
@@ -76,7 +86,7 @@ def build_default_registry() -> Registry:
         AgentSpec(
             name="decision",
             display_name="Decision Agent",
-            factory=DecisionAgent,
+            factory=partial(DecisionAgent, prompt_registry=prompts),
             compatible_games=None,
             kind="decision",
             description=(
@@ -96,6 +106,7 @@ def build_default_registry() -> Registry:
                     DecisionAgent,
                     provider_name=preset.provider,
                     model=preset.model,
+                    prompt_registry=prompts,
                     agent_name=preset.alias,
                     display_name=preset.display_name,
                 ),

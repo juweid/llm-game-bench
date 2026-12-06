@@ -138,6 +138,7 @@ def build_run_summary(
         p95_latency_ms=round(compute_percentile(latencies, 95.0), 3),
         total_input_tokens=sum(t.input_tokens for t in turns),
         total_output_tokens=sum(t.output_tokens for t in turns),
+        agent_config=agent.get_config(),
         game_metrics=game.get_metrics(),
     )
 

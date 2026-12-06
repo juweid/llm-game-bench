@@ -16,6 +16,7 @@ class Game[BoardT = JsonValue](ABC):
     name: str
     display_name: str
     action_space: tuple[str, ...]
+    case_sensitive_actions: bool = False
 
     @abstractmethod
     def reset(self, seed: int | None = None) -> GameState[BoardT]:
@@ -57,3 +58,20 @@ class Game[BoardT = JsonValue](ABC):
     @abstractmethod
     def clone(self) -> Self:
         """Return an independent copy of this game state for search/lookahead."""
+
+    def resolve_action(self, raw_action: str, legal_actions: list[str]) -> str | None:
+        """Match a raw action string against `legal_actions`, respecting case sensitivity."""
+        cleaned = raw_action.strip()
+        if cleaned in legal_actions:
+            return cleaned
+        if not self.case_sensitive_actions:
+            lookup = {action.upper(): action for action in legal_actions}
+            return lookup.get(cleaned.upper())
+        return None
+
+    def explain_illegal_action(self, action: str) -> str:
+        """Return a human-readable explanation of why `action` is illegal right now."""
+        return (
+            f"Action '{action}' is ILLEGAL in the current state. "
+            f"Do NOT choose '{action}'. Choose a different legal action."
+        )
