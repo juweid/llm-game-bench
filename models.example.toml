@@ -1,15 +1,18 @@
 # Optional model presets file.
 # Copy to `models.toml` (gitignored) to customize aliases, providers, and Azure deployment names.
 # Credentials and gateway URLs stay in `.env`.
+# Set `supports_images = false` on text-only models to disable image observation modes automatically.
 
 [decision.decision-gemini]
 provider = "bifrost"
 model = "gemini/gemini-decision-1"
 display_name = "Decision (gemini-decision-1 via Bifrost)"
 description = "Google Gemini Decision 1 routed through Bifrost /v1/decisions."
+supports_images = true
 
 [decision.decision-gemini-direct]
 provider = "gemini"
 model = "gemini-decision-1"
 display_name = "Decision (gemini-decision-1 direct)"
 description = "Google Gemini Decision 1 directly via GEMINI_API_KEY."
+supports_images = true

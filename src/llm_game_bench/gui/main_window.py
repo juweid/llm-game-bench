@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QKeyEvent, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -36,10 +36,17 @@ from llm_game_bench.agents.llm.config import (
     default_decision_provider,
     load_decision_presets,
     parse_agent_spec,
+    resolve_preset_supports_images,
 )
+from llm_game_bench.agents.llm.context import IMAGE_OBSERVATION_MODES
+from llm_game_bench.agents.llm.renderers import DEFAULT_IMAGE_DETAIL, DEFAULT_IMAGE_SIZE
 
 from llm_game_bench.benchmark.logger import JSONLRunLogger
-from llm_game_bench.bootstrap import build_default_prompt_registry, build_default_registry
+from llm_game_bench.bootstrap import (
+    build_default_prompt_registry,
+    build_default_registry,
+    build_default_renderer_registry,
+)
 from llm_game_bench.core.agent import Agent
 from llm_game_bench.core.game import Game
 from llm_game_bench.core.registry import Registry
@@ -87,8 +94,12 @@ class WorkbenchWindow(QMainWindow):
         initial_provider: str | None = None,
         initial_model: str | None = None,
         initial_prompt_variant: str = "default",
+        initial_observation_mode: str = "text",
+        initial_image_detail: str = DEFAULT_IMAGE_DETAIL,
+        initial_image_size: int = DEFAULT_IMAGE_SIZE,
         runs_dir: str | Path = "runs",
         registry: Registry | None = None,
+        decision_presets: list[DecisionModelPreset] | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("llm-game-bench — Desktop Workbench")
@@ -123,8 +134,14 @@ class WorkbenchWindow(QMainWindow):
         self._step_timer.setSingleShot(True)
         self._step_timer.timeout.connect(self._request_ai_move)
 
-        self._decision_presets: list[DecisionModelPreset] = load_decision_presets()
+        self._decision_presets: list[DecisionModelPreset] = (
+            list(decision_presets)
+            if decision_presets is not None
+            else load_decision_presets()
+        )
         self._prompt_registry = build_default_prompt_registry()
+        self._renderer_registry = build_default_renderer_registry()
+        self._image_size: int = max(96, int(initial_image_size))
         self._build_ui()
         self._populate_selectors(
             initial_game=initial_game,
@@ -132,6 +149,8 @@ class WorkbenchWindow(QMainWindow):
             initial_provider=initial_provider,
             initial_model=initial_model,
             initial_prompt_variant=initial_prompt_variant,
+            initial_observation_mode=initial_observation_mode,
+            initial_image_detail=initial_image_detail,
         )
         self.seed_spin.setValue(initial_seed)
         self.start_new_game()
@@ -273,23 +292,50 @@ class WorkbenchWindow(QMainWindow):
         cfg_grid.addWidget(self.prompt_variant_label, 6, 0)
         cfg_grid.addWidget(self.prompt_variant_combo, 6, 1, 1, 2)
 
-        cfg_grid.addWidget(QLabel("Seed:"), 7, 0)
+        self.obs_mode_label = QLabel("Obs:")
+        self.obs_mode_combo = _configure_sidebar_combo(QComboBox())
+        self.obs_mode_combo.setMinimumContentsLength(9)
+        self.obs_mode_combo.addItem("Text", userData="text")
+        self.obs_mode_combo.addItem("JSON", userData="json")
+        self.obs_mode_combo.addItem("Image", userData="image")
+        self.obs_mode_combo.currentIndexChanged.connect(self._on_obs_mode_changed)
+
+        self.image_detail_label = QLabel("Detail:")
+        self.image_detail_combo = _configure_sidebar_combo(QComboBox())
+        self.image_detail_combo.setMinimumContentsLength(5)
+        self.image_detail_combo.addItem("Low", userData="low")
+        self.image_detail_combo.addItem("Auto", userData="auto")
+        self.image_detail_combo.addItem("High", userData="high")
+        self.image_detail_combo.currentIndexChanged.connect(self._on_decision_config_changed)
+
+        obs_row = QHBoxLayout()
+        obs_row.setContentsMargins(0, 0, 0, 0)
+        obs_row.setSpacing(6)
+        obs_row.addWidget(self.obs_mode_combo, stretch=1)
+        obs_row.addWidget(self.image_detail_label)
+        obs_row.addWidget(self.image_detail_combo, stretch=1)
+        self._decision_obs_widget = QWidget()
+        self._decision_obs_widget.setLayout(obs_row)
+        cfg_grid.addWidget(self.obs_mode_label, 7, 0)
+        cfg_grid.addWidget(self._decision_obs_widget, 7, 1, 1, 2)
+
+        cfg_grid.addWidget(QLabel("Seed:"), 8, 0)
         self.seed_spin = QSpinBox()
         self.seed_spin.setRange(0, 999_999_999)
-        cfg_grid.addWidget(self.seed_spin, 7, 1)
+        cfg_grid.addWidget(self.seed_spin, 8, 1)
 
         self.rand_seed_btn = QPushButton("Random")
         self.rand_seed_btn.clicked.connect(self._randomize_seed)
-        cfg_grid.addWidget(self.rand_seed_btn, 7, 2)
+        cfg_grid.addWidget(self.rand_seed_btn, 8, 2)
 
         self.save_logs_chk = QCheckBox("Save JSONL logs to runs/")
         self.save_logs_chk.setChecked(True)
-        cfg_grid.addWidget(self.save_logs_chk, 8, 0, 1, 3)
+        cfg_grid.addWidget(self.save_logs_chk, 9, 0, 1, 3)
 
         self.new_game_btn = QPushButton("New Game")
         self.new_game_btn.setObjectName("PrimaryButton")
         self.new_game_btn.clicked.connect(self.start_new_game)
-        cfg_grid.addWidget(self.new_game_btn, 9, 0, 1, 3)
+        cfg_grid.addWidget(self.new_game_btn, 10, 0, 1, 3)
 
         right_col.addWidget(cfg_box)
 
@@ -427,6 +473,51 @@ class WorkbenchWindow(QMainWindow):
                 self.prompt_variant_combo.setCurrentIndex(idx)
         self.prompt_variant_combo.blockSignals(False)
 
+    def _sync_observation_capabilities(self) -> None:
+        """Enable/disable image observation modes based on game renderer & model capability."""
+        game_name = self.game_combo.currentData() or "2048"
+        provider_name = self.provider_combo.currentData() or default_decision_provider()
+        selected_model = str(self.model_combo.currentData() or "").strip()
+        model_text = selected_model or default_decision_model(provider_name)
+
+        game_supports_images = self._renderer_registry.supports(game_name)
+        model_supports_images = resolve_preset_supports_images(
+            self._decision_presets, provider_name, model_text
+        )
+        images_allowed = game_supports_images and (model_supports_images is not False)
+
+        model_obj = self.obs_mode_combo.model()
+        if isinstance(model_obj, QStandardItemModel):
+            for idx in range(self.obs_mode_combo.count()):
+                mode = self.obs_mode_combo.itemData(idx)
+                item = model_obj.item(idx)
+                if item is not None:
+                    item.setEnabled(
+                        images_allowed if mode in IMAGE_OBSERVATION_MODES else True
+                    )
+
+        if not images_allowed and self.obs_mode_combo.currentData() in IMAGE_OBSERVATION_MODES:
+            self.obs_mode_combo.blockSignals(True)
+            text_idx = self.obs_mode_combo.findData("text")
+            if text_idx >= 0:
+                self.obs_mode_combo.setCurrentIndex(text_idx)
+            self.obs_mode_combo.blockSignals(False)
+
+        if not game_supports_images:
+            self.obs_mode_combo.setToolTip(
+                f"Game '{game_name}' does not have an image renderer registered."
+            )
+        elif model_supports_images is False:
+            self.obs_mode_combo.setToolTip(
+                f"Model '{model_text}' is marked text-only "
+                "(supports_images = false in models.toml)."
+            )
+        else:
+            self.obs_mode_combo.setToolTip("")
+
+        is_image_mode = self.obs_mode_combo.currentData() in IMAGE_OBSERVATION_MODES
+        self.image_detail_combo.setEnabled(is_image_mode)
+
     def _populate_selectors(
         self,
         *,
@@ -435,6 +526,8 @@ class WorkbenchWindow(QMainWindow):
         initial_provider: str | None = None,
         initial_model: str | None = None,
         initial_prompt_variant: str = "default",
+        initial_observation_mode: str = "text",
+        initial_image_detail: str = DEFAULT_IMAGE_DETAIL,
     ) -> None:
         self.game_combo.blockSignals(True)
         self.game_combo.clear()
@@ -472,6 +565,19 @@ class WorkbenchWindow(QMainWindow):
             self.game_combo.currentData() or initial_game,
             selected_variant=initial_prompt_variant,
         )
+        self.obs_mode_combo.blockSignals(True)
+        obs_idx = self.obs_mode_combo.findData(initial_observation_mode)
+        if obs_idx >= 0:
+            self.obs_mode_combo.setCurrentIndex(obs_idx)
+        self.obs_mode_combo.blockSignals(False)
+
+        self.image_detail_combo.blockSignals(True)
+        det_idx = self.image_detail_combo.findData(initial_image_detail)
+        if det_idx >= 0:
+            self.image_detail_combo.setCurrentIndex(det_idx)
+        self.image_detail_combo.blockSignals(False)
+
+        self._sync_observation_capabilities()
         self._refresh_agents_for_game(preferred_agent=resolved_agent)
 
     def _refresh_agents_for_game(self, preferred_agent: str | None = None) -> None:
@@ -491,6 +597,7 @@ class WorkbenchWindow(QMainWindow):
     def _on_game_changed(self) -> None:
         game_name = self.game_combo.currentData() or "2048"
         self._populate_prompt_variants_for_game(game_name)
+        self._sync_observation_capabilities()
         self._refresh_agents_for_game()
         self.start_new_game()
 
@@ -504,10 +611,17 @@ class WorkbenchWindow(QMainWindow):
     def _on_decision_provider_changed(self) -> None:
         provider = self.provider_combo.currentData() or default_decision_provider()
         self._populate_models_for_provider(provider)
+        self._sync_observation_capabilities()
+        if self.agent_combo.currentData() == "decision":
+            self.start_new_game()
+
+    def _on_obs_mode_changed(self) -> None:
+        self._sync_observation_capabilities()
         if self.agent_combo.currentData() == "decision":
             self.start_new_game()
 
     def _on_decision_config_changed(self) -> None:
+        self._sync_observation_capabilities()
         if self.agent_combo.currentData() == "decision":
             self.start_new_game()
 
@@ -541,9 +655,13 @@ class WorkbenchWindow(QMainWindow):
         if agent_name == "expectimax-2048":
             agent_kwargs["depth"] = self.depth_combo.currentData()
         elif agent_name == "decision":
+            self._sync_observation_capabilities()
             provider_name = self.provider_combo.currentData() or default_decision_provider()
             selected_model = str(self.model_combo.currentData() or "").strip()
             model_text = selected_model or default_decision_model(provider_name)
+            supports_images = resolve_preset_supports_images(
+                self._decision_presets, provider_name, model_text
+            )
             agent_kwargs["provider_name"] = provider_name
             agent_kwargs["model"] = model_text
             agent_kwargs["action_space"] = self.action_space_combo.currentData() or "legal"
@@ -553,6 +671,12 @@ class WorkbenchWindow(QMainWindow):
             agent_kwargs["prompt_variant"] = (
                 self.prompt_variant_combo.currentData() or "default"
             )
+            agent_kwargs["observation_mode"] = self.obs_mode_combo.currentData() or "text"
+            agent_kwargs["image_detail"] = (
+                self.image_detail_combo.currentData() or DEFAULT_IMAGE_DETAIL
+            )
+            agent_kwargs["image_size"] = self._image_size
+            agent_kwargs["supports_images"] = supports_images
         self._agent = self._registry.create_agent(agent_name, **agent_kwargs)
         state = self._game.reset(seed=self._seed)
         self._agent.on_game_start(self._game.name, self._seed)
@@ -571,6 +695,8 @@ class WorkbenchWindow(QMainWindow):
             self._decision_rules_widget,
             self.prompt_variant_label,
             self.prompt_variant_combo,
+            self.obs_mode_label,
+            self._decision_obs_widget,
         ):
             widget.setVisible(is_decision)
 

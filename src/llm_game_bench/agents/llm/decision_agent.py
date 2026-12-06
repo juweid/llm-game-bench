@@ -11,7 +11,12 @@ from llm_game_bench.agents.llm.config import (
     default_decision_model,
     default_decision_provider,
 )
-from llm_game_bench.agents.llm.context import ContextBuilder, StatelessContext
+from llm_game_bench.agents.llm.context import (
+    IMAGE_OBSERVATION_MODES,
+    ContextBuilder,
+    ObservationMode,
+    StatelessContext,
+)
 from llm_game_bench.agents.llm.prompts.base import GamePromptSpec, PromptRegistry
 from llm_game_bench.agents.llm.providers.base import (
     MAX_DECISION_CHOICES,
@@ -23,6 +28,12 @@ from llm_game_bench.agents.llm.providers.base import (
     ScoreAnswer,
 )
 from llm_game_bench.agents.llm.providers.factory import build_decision_provider
+from llm_game_bench.agents.llm.renderers.base import (
+    DEFAULT_IMAGE_DETAIL,
+    DEFAULT_IMAGE_SIZE,
+    ImageDetail,
+    RendererRegistry,
+)
 from llm_game_bench.core.agent import Agent
 from llm_game_bench.core.game import Game
 from llm_game_bench.core.types import AgentResponse, MetricValue
@@ -100,19 +111,33 @@ class DecisionAgent(Agent):
         prompt_registry: PromptRegistry | None = None,
         prompt_variant: str = "default",
         prompt_override: GamePromptSpec | None = None,
+        renderer_registry: RendererRegistry | None = None,
         action_space: ActionSpaceMode = "legal",
         max_retries: int = 3,
         on_invalid_exhausted: InvalidExhaustedPolicy = "forfeit",
-        observation_mode: Literal["text", "json"] = "text",
+        observation_mode: ObservationMode = "text",
+        image_size: int = DEFAULT_IMAGE_SIZE,
+        image_detail: ImageDetail = DEFAULT_IMAGE_DETAIL,
+        supports_images: bool | None = None,
         seed: int | None = None,
         agent_name: str = "decision",
         display_name: str | None = None,
     ) -> None:
         resolved_provider = (provider_name or "").strip().lower() or default_decision_provider()
         resolved_model = (model or "").strip() or default_decision_model(resolved_provider)
+        effective_obs_mode = getattr(context_builder, "observation_mode", observation_mode)
+        if effective_obs_mode in IMAGE_OBSERVATION_MODES and supports_images is False:
+            raise ValueError(
+                f"Model '{resolved_model}' ({resolved_provider}) is configured with "
+                f"`supports_images = false` and cannot run with "
+                f"observation_mode={effective_obs_mode!r}. Use 'text' or 'json', or enable "
+                "`supports_images = true` in models.toml."
+            )
+
         self.name = agent_name
         self.provider_name = resolved_provider
         self.model_name = resolved_model
+        self.supports_images = supports_images
         short_model = resolved_model.split("/")[-1]
         self.display_name = display_name or f"Decision ({short_model})"
 
@@ -122,6 +147,9 @@ class DecisionAgent(Agent):
             prompt_registry=prompt_registry,
             prompt_variant=prompt_variant,
             prompt_override=prompt_override,
+            renderer_registry=renderer_registry,
+            image_size=image_size,
+            image_detail=image_detail,
         )
         self.action_space: ActionSpaceMode = action_space
         self.max_retries = max(0, max_retries)
@@ -142,6 +170,13 @@ class DecisionAgent(Agent):
         observation_mode = getattr(self.context_builder, "observation_mode", None)
         if isinstance(observation_mode, str):
             cfg["observation_mode"] = observation_mode
+            if observation_mode in IMAGE_OBSERVATION_MODES:
+                img_size = getattr(self.context_builder, "image_size", None)
+                if isinstance(img_size, int):
+                    cfg["image_size"] = img_size
+                img_detail = getattr(self.context_builder, "image_detail", None)
+                if isinstance(img_detail, str):
+                    cfg["image_detail"] = img_detail
         return cfg
 
     def on_game_start(self, game_name: str, seed: int | None) -> None:

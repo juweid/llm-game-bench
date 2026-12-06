@@ -126,6 +126,9 @@ def launch_gui(
     provider: str | None = None,
     model: str | None = None,
     prompt_variant: str = "default",
+    observation_mode: str = "text",
+    image_detail: str = "low",
+    image_size: int = 256,
     runs_dir: str | Path = "runs",
     registry: Registry | None = None,
 ) -> int:
@@ -139,6 +142,9 @@ def launch_gui(
         initial_provider=provider,
         initial_model=model,
         initial_prompt_variant=prompt_variant,
+        initial_observation_mode=observation_mode,
+        initial_image_detail=image_detail,
+        initial_image_size=image_size,
         runs_dir=runs_dir,
         registry=registry,
     )

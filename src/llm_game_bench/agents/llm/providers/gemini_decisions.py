@@ -26,6 +26,13 @@ from llm_game_bench.agents.llm.providers.base import (
 )
 
 
+_GEMINI_RESOLUTION_MAP: dict[str, str] = {
+    "low": "low",
+    "high": "high",
+    "original": "ultra_high",
+}
+
+
 def _serialize_gemini_input(decision_input: DecisionInput) -> Any:
     """Convert normalized `DecisionInput` to `google-genai` Decisions `input` payload."""
     if isinstance(decision_input, str):
@@ -44,6 +51,8 @@ def _serialize_gemini_input(decision_input: DecisionInput) -> Any:
                 img_block["data"] = part.data_base64
             elif part.url:
                 img_block["uri"] = part.url
+            if part.detail and part.detail in _GEMINI_RESOLUTION_MAP:
+                img_block["resolution"] = _GEMINI_RESOLUTION_MAP[part.detail]
             blocks.append(img_block)
     return blocks
 

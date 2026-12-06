@@ -12,6 +12,7 @@ class GamePromptSpec(BaseModel):
     """Declarative prompt & question configuration for a game (kept outside game engines)."""
 
     system_rules: str
+    visual_system_rules: str | None = None
     action_question_name: str = "next_move"
     action_instructions: str
     action_descriptions: dict[str, str] = Field(default_factory=dict)

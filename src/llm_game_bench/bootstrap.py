@@ -13,6 +13,7 @@ from llm_game_bench.agents import (
 )
 from llm_game_bench.agents.llm.config import load_decision_presets
 from llm_game_bench.agents.llm.prompts import PROMPT_VARIANTS_2048, PromptRegistry
+from llm_game_bench.agents.llm.renderers import RendererRegistry, render_2048_board_image
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
 from llm_game_bench.games import Game2048
 
@@ -25,10 +26,18 @@ def build_default_prompt_registry() -> PromptRegistry:
     return prompts
 
 
+def build_default_renderer_registry() -> RendererRegistry:
+    """Create a fresh RendererRegistry populated with built-in board image renderers."""
+    renderers = RendererRegistry()
+    renderers.register(Game2048.name, render_2048_board_image)
+    return renderers
+
+
 def build_default_registry() -> Registry:
     """Create a fresh Registry populated with all built-in games and agents."""
     reg = Registry()
     prompts = build_default_prompt_registry()
+    renderers = build_default_renderer_registry()
 
     # ---- Built-in Games ----
     reg.register_game(
@@ -86,7 +95,11 @@ def build_default_registry() -> Registry:
         AgentSpec(
             name="decision",
             display_name="Decision Agent",
-            factory=partial(DecisionAgent, prompt_registry=prompts),
+            factory=partial(
+                DecisionAgent,
+                prompt_registry=prompts,
+                renderer_registry=renderers,
+            ),
             compatible_games=None,
             kind="decision",
             description=(
@@ -107,6 +120,8 @@ def build_default_registry() -> Registry:
                     provider_name=preset.provider,
                     model=preset.model,
                     prompt_registry=prompts,
+                    renderer_registry=renderers,
+                    supports_images=preset.supports_images,
                     agent_name=preset.alias,
                     display_name=preset.display_name,
                 ),

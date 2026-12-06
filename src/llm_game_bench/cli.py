@@ -6,7 +6,18 @@ import argparse
 import sys
 from typing import Any
 
-from llm_game_bench.agents.llm.config import SUPPORTED_PROVIDERS, parse_agent_spec
+from llm_game_bench.agents.llm.config import (
+    SUPPORTED_PROVIDERS,
+    load_decision_presets,
+    parse_agent_spec,
+    resolve_preset_supports_images,
+)
+from llm_game_bench.agents.llm.context import SUPPORTED_OBSERVATION_MODES
+from llm_game_bench.agents.llm.renderers import (
+    DEFAULT_IMAGE_DETAIL,
+    DEFAULT_IMAGE_SIZE,
+    SUPPORTED_IMAGE_DETAILS,
+)
 from llm_game_bench.benchmark import format_summary_table, run_benchmark_suite
 from llm_game_bench.bootstrap import build_default_registry
 from llm_game_bench.core.registry import Registry
@@ -52,13 +63,24 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
         "on_invalid_exhausted": args.invalid_policy,
         "max_retries": args.max_retries,
         "prompt_variant": args.prompt_variant,
+        "observation_mode": args.observation_mode,
+        "image_detail": args.image_detail,
+        "image_size": args.image_size,
     }
+    presets = load_decision_presets()
     for raw_spec in args.agents:
-        base_name, _ = parse_agent_spec(raw_spec)
+        base_name, parsed_kwargs = parse_agent_spec(raw_spec)
         if _is_decision_agent(base_name, reg):
             opts = dict(base_decision_opts)
             if args.provider is not None and base_name == "decision":
                 opts["provider_name"] = args.provider
+            if base_name == "decision":
+                prov = parsed_kwargs.get("provider_name") or args.provider or "bifrost"
+                mod = parsed_kwargs.get("model") or ""
+                if mod:
+                    supports = resolve_preset_supports_images(presets, prov, mod)
+                    if supports is not None:
+                        opts["supports_images"] = supports
             agent_kwargs[base_name] = opts
 
     print(
@@ -103,6 +125,9 @@ def _cmd_gui(args: argparse.Namespace, reg: Registry) -> int:
         provider=args.provider,
         model=args.model,
         prompt_variant=args.prompt_variant,
+        observation_mode=args.observation_mode,
+        image_detail=args.image_detail,
+        image_size=args.image_size,
         runs_dir=args.output_dir,
         registry=reg,
     )
@@ -129,6 +154,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt-variant",
         default="default",
         help="Initial prompt variant for Decision/LLM agents (e.g. default, minimal, strategy, corner-tl).",
+    )
+    gui_p.add_argument(
+        "--observation-mode",
+        choices=list(SUPPORTED_OBSERVATION_MODES),
+        default="text",
+        help="Initial observation modality for Decision/LLM agents (default: text).",
+    )
+    gui_p.add_argument(
+        "--image-detail",
+        choices=list(SUPPORTED_IMAGE_DETAILS),
+        default=DEFAULT_IMAGE_DETAIL,
+        help="Image detail/resolution level for vision modes (default: low).",
+    )
+    gui_p.add_argument(
+        "--image-size",
+        type=int,
+        default=DEFAULT_IMAGE_SIZE,
+        help=f"Square PNG size in pixels for vision modes (default: {DEFAULT_IMAGE_SIZE}).",
     )
     gui_p.add_argument("--seed", type=int, default=42, help="Initial RNG seed (default: 42).")
     gui_p.add_argument("--output-dir", default="runs", help="Directory for JSONL logs.")
@@ -175,6 +218,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt-variant",
         default="default",
         help="Prompt variant for Decision/LLM agents (e.g. default, minimal, strategy, corner-tl).",
+    )
+    bench_p.add_argument(
+        "--observation-mode",
+        choices=list(SUPPORTED_OBSERVATION_MODES),
+        default="text",
+        help="Observation modality for Decision/LLM agents: text, json, or image (default: text).",
+    )
+    bench_p.add_argument(
+        "--image-detail",
+        choices=list(SUPPORTED_IMAGE_DETAILS),
+        default=DEFAULT_IMAGE_DETAIL,
+        help="Image detail/resolution level for vision modes (default: low).",
+    )
+    bench_p.add_argument(
+        "--image-size",
+        type=int,
+        default=DEFAULT_IMAGE_SIZE,
+        help=f"Square PNG size in pixels for vision modes (default: {DEFAULT_IMAGE_SIZE}).",
     )
     bench_p.add_argument(
         "--max-retries",

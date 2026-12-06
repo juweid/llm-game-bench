@@ -8,8 +8,10 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtGui import QStandardItemModel
 from PySide6.QtWidgets import QApplication
 
+from llm_game_bench.agents.llm.config import DecisionModelPreset
 from llm_game_bench.gui.app import DARK_STYLESHEET
 from llm_game_bench.gui.main_window import WorkbenchWindow
 
@@ -111,6 +113,59 @@ def test_decision_agent_controls_and_model_selection(tmp_path: Path):
     assert win.provider_combo.isHidden()
     assert win.model_combo.isHidden()
     assert win.prompt_variant_combo.isHidden()
+    assert win._decision_obs_widget.isHidden()
+    win.close()
+
+
+def test_gui_disables_image_modes_for_text_only_model(tmp_path: Path):
+    app = QApplication.instance() or QApplication([])
+    presets = [
+        DecisionModelPreset(
+            alias="vision-model",
+            display_name="Vision Model",
+            provider="bifrost",
+            model="acme/vision-1",
+            supports_images=True,
+        ),
+        DecisionModelPreset(
+            alias="text-only-model",
+            display_name="Text-Only Model",
+            provider="bifrost",
+            model="acme/text-only-1",
+            supports_images=False,
+        ),
+    ]
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="decision",
+        initial_provider="bifrost",
+        initial_model="acme/vision-1",
+        initial_observation_mode="image",
+        initial_image_detail="low",
+        runs_dir=tmp_path,
+        decision_presets=presets,
+    )
+    assert win.obs_mode_combo.currentData() == "image"
+    assert win.image_detail_combo.isEnabled()
+    assert win.image_detail_combo.currentData() == "low"
+    assert getattr(win._agent.context_builder, "observation_mode", None) == "image"
+
+    # Switch to the text-only model -> image modes disabled & selection snaps back to text
+    text_model_idx = win.model_combo.findData("acme/text-only-1")
+    assert text_model_idx >= 0
+    win.model_combo.setCurrentIndex(text_model_idx)
+    app.processEvents()
+
+    assert win.obs_mode_combo.currentData() == "text"
+    assert not win.image_detail_combo.isEnabled()
+    assert getattr(win._agent.context_builder, "observation_mode", None) == "text"
+
+    model_obj = win.obs_mode_combo.model()
+    assert isinstance(model_obj, QStandardItemModel)
+    img_idx = win.obs_mode_combo.findData("image")
+    assert img_idx >= 0
+    assert not model_obj.item(img_idx).isEnabled()
+    assert "text-only" in win.obs_mode_combo.toolTip()
     win.close()
 
 

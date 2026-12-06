@@ -222,12 +222,25 @@ class OpenAIDecisionProvider:
         input_payload = _serialize_openai_input(request.input)
         questions_payload = [_serialize_openai_question(q) for q in request.questions]
 
-        t0 = time.perf_counter()
-        raw_resp = client.decisions.with_raw_response.create(
-            model=request.model,
-            input=input_payload,
-            questions=questions_payload,
+        has_image = isinstance(request.input, list) and any(
+            isinstance(part, ImagePart) for part in request.input
         )
+
+        t0 = time.perf_counter()
+        try:
+            raw_resp = client.decisions.with_raw_response.create(
+                model=request.model,
+                input=input_payload,
+                questions=questions_payload,
+            )
+        except Exception as exc:
+            if has_image and getattr(exc, "status_code", None) in (400, 422):
+                raise RuntimeError(
+                    f"Model '{request.model}' rejected the multimodal image request ({exc}). "
+                    "If this model is text-only, use observation_mode='text' or set "
+                    "`supports_images = false` for this preset in models.toml."
+                ) from exc
+            raise
         latency_ms = (time.perf_counter() - t0) * 1000.0
         decision = raw_resp.parse()
 

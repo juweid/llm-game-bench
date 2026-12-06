@@ -10,13 +10,29 @@ from llm_game_bench.agents.llm.config import (
     load_decision_presets,
     load_provider_config,
     parse_agent_spec,
+    resolve_preset_supports_images,
 )
-from llm_game_bench.agents.llm.context import ContextBuilder, StatelessContext, TurnContext
+from llm_game_bench.agents.llm.context import (
+    IMAGE_OBSERVATION_MODES,
+    SUPPORTED_OBSERVATION_MODES,
+    ContextBuilder,
+    ObservationMode,
+    StatelessContext,
+    TurnContext,
+)
 from llm_game_bench.agents.llm.decision_agent import DecisionAgent
 from llm_game_bench.agents.llm.prompts import (
     GamePromptSpec,
     PromptRegistry,
     default_prompt_spec,
+)
+from llm_game_bench.agents.llm.renderers import (
+    DEFAULT_IMAGE_DETAIL,
+    DEFAULT_IMAGE_SIZE,
+    SUPPORTED_IMAGE_DETAILS,
+    BoardImageRenderer,
+    ImageDetail,
+    RendererRegistry,
 )
 from llm_game_bench.agents.llm.providers import (
     MAX_DECISION_CHOICES,
@@ -45,10 +61,13 @@ from llm_game_bench.agents.llm.providers import (
 
 __all__ = [
     "BUILTIN_DECISION_PRESETS",
+    "BoardImageRenderer",
     "ChoiceAnswer",
     "ChoiceOption",
     "ChoiceQuestion",
     "ContextBuilder",
+    "DEFAULT_IMAGE_DETAIL",
+    "DEFAULT_IMAGE_SIZE",
     "DecisionAgent",
     "DecisionAnswer",
     "DecisionInput",
@@ -59,15 +78,21 @@ __all__ = [
     "DecisionResult",
     "GamePromptSpec",
     "GeminiDecisionProvider",
+    "IMAGE_OBSERVATION_MODES",
+    "ImageDetail",
     "ImagePart",
     "InputPart",
     "MAX_DECISION_CHOICES",
+    "ObservationMode",
     "OpenAIDecisionProvider",
     "PredicateAnswer",
     "PredicateQuestion",
     "PromptRegistry",
     "ProviderConfig",
     "RefusalAnswer",
+    "RendererRegistry",
+    "SUPPORTED_IMAGE_DETAILS",
+    "SUPPORTED_OBSERVATION_MODES",
     "SUPPORTED_PROVIDERS",
     "ScoreAnswer",
     "ScoreLevel",
@@ -82,4 +107,5 @@ __all__ = [
     "load_decision_presets",
     "load_provider_config",
     "parse_agent_spec",
+    "resolve_preset_supports_images",
 ]

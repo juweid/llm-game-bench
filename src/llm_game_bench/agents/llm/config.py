@@ -115,6 +115,7 @@ class DecisionModelPreset:
     provider: str
     model: str
     description: str = ""
+    supports_images: bool | None = None
 
 
 BUILTIN_DECISION_PRESETS: tuple[DecisionModelPreset, ...] = (
@@ -124,6 +125,7 @@ BUILTIN_DECISION_PRESETS: tuple[DecisionModelPreset, ...] = (
         provider="bifrost",
         model="gemini/gemini-decision-1",
         description="Google Gemini Decision 1 via Bifrost /v1/decisions.",
+        supports_images=True,
     ),
     DecisionModelPreset(
         alias="decision-gemini-direct",
@@ -131,6 +133,7 @@ BUILTIN_DECISION_PRESETS: tuple[DecisionModelPreset, ...] = (
         provider="gemini",
         model="gemini-decision-1",
         description="Google Gemini Decision 1 directly via google-genai /v1beta/decisions.",
+        supports_images=True,
     ),
 )
 
@@ -180,6 +183,10 @@ def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
         description = str(cfg.get("description", "")).strip() or (
             f"Decision model '{model}' via {provider}."
         )
+        raw_supports_images = cfg.get("supports_images")
+        supports_images = (
+            raw_supports_images if isinstance(raw_supports_images, bool) else None
+        )
         loaded.append(
             DecisionModelPreset(
                 alias=str(alias).strip(),
@@ -187,6 +194,7 @@ def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
                 provider=provider,
                 model=model,
                 description=description,
+                supports_images=supports_images,
             )
         )
     return loaded
@@ -206,6 +214,22 @@ def load_decision_presets(models_file: str | Path | None = None) -> list[Decisio
         else Path(os.getenv("LLM_GAME_BENCH_MODELS_FILE", DEFAULT_MODELS_FILENAME))
     )
     for preset in _load_toml_presets(toml_path):
+        existing = presets_by_alias.get(preset.alias)
+        if (
+            preset.supports_images is None
+            and existing is not None
+            and existing.provider == preset.provider
+            and existing.model == preset.model
+            and existing.supports_images is not None
+        ):
+            preset = DecisionModelPreset(
+                alias=preset.alias,
+                display_name=preset.display_name,
+                provider=preset.provider,
+                model=preset.model,
+                description=preset.description,
+                supports_images=existing.supports_images,
+            )
         presets_by_alias[preset.alias] = preset
 
     # 2. Optional Bifrost comma-separated shorthand in `.env`
@@ -245,6 +269,20 @@ def load_decision_presets(models_file: str | Path | None = None) -> list[Decisio
         )
 
     return list(presets_by_alias.values())
+
+
+def resolve_preset_supports_images(
+    presets: list[DecisionModelPreset],
+    provider: str,
+    model: str,
+) -> bool | None:
+    """Return configured `supports_images` flag for `(provider, model)`, or `None` if unknown."""
+    prov = provider.strip().lower()
+    mod = model.strip()
+    for preset in presets:
+        if preset.provider == prov and preset.model == mod:
+            return preset.supports_images
+    return None
 
 
 def parse_agent_spec(raw_spec: str) -> tuple[str, dict[str, Any]]:

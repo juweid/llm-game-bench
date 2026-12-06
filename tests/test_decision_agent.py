@@ -399,7 +399,7 @@ def test_multimodal_and_multi_question_provider_serialization():
     gem_input = _serialize_gemini_input(parts)
     assert gem_input == [
         {"type": "text", "text": "Board rules"},
-        {"type": "image", "mime_type": "image/png", "data": "AAAA"},
+        {"type": "image", "mime_type": "image/png", "data": "AAAA", "resolution": "high"},
     ]
 
     # Question serialization across all 3 question types
