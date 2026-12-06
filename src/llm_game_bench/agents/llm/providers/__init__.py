@@ -1,5 +1,6 @@
 """Provider abstractions and implementations for LLM & Decision Model APIs."""
 
+from llm_game_bench.agents.llm.providers.azure_decisions import AzureDecisionProvider
 from llm_game_bench.agents.llm.providers.base import (
     MAX_DECISION_CHOICES,
     SUPPORTED_REASONING_EFFORTS,
@@ -41,6 +42,7 @@ from llm_game_bench.agents.llm.providers.openai_responses import (
 )
 
 __all__ = [
+    "AzureDecisionProvider",
     "ChoiceAnswer",
     "ChoiceOption",
     "ChoiceQuestion",

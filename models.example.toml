@@ -1,7 +1,50 @@
-# Optional model presets file.
-# Copy to `models.toml` (gitignored) to customize aliases, providers, and Azure deployment names.
-# Credentials and gateway URLs stay in `.env`.
+# Providers & model presets configuration.
+# Copy to `models.toml` (gitignored) to customize providers, aliases, and deployment names.
+# Credentials and private gateway URLs stay in `.env` (referenced via `*_env` keys below).
 # Set `supports_images = false` on text-only models to disable image observation modes automatically.
+#
+# Supported wire-protocol adapters:
+#   decision_api: "openai-decisions" | "azure-decisions" | "gemini-decisions"
+#   llm_api:      "openai-responses"
+
+# ---- Providers ----
+
+[providers.bifrost]
+display_name = "Bifrost Gateway"
+decision_api = "openai-decisions"
+llm_api = "openai-responses"
+base_url_env = "BIFROST_BASE_URL"
+base_url_required = true
+api_key_env = "BIFROST_API_KEY"
+allow_dummy_api_key = true
+timeout_env = "BIFROST_TIMEOUT_S"
+default_decision_model = "gemini/gemini-decision-1"
+default_decision_model_env = "BIFROST_DECISION_MODEL"
+default_llm_model_env = "BIFROST_LLM_MODEL"
+
+[providers.azure-systemone]
+display_name = "Azure SystemOne"
+decision_api = "azure-decisions"
+base_url_env = "AZURE_SYSTEMONE_URL"
+fallback_base_url_env = "AZURE_OPENAI_BASE_URL"
+fallback_base_url_contains = "systemone"
+base_url_required = true
+api_key_env = "AZURE_SYSTEMONE_API_KEY"
+fallback_api_key_env = "AZURE_OPENAI_API_KEY"
+timeout_env = "AZURE_SYSTEMONE_TIMEOUT_S"
+fallback_timeout_env = "AZURE_OPENAI_TIMEOUT_S"
+default_decision_model = "Microsoft-Decision-1.1"
+default_decision_model_env = "AZURE_SYSTEMONE_MODEL"
+
+[providers.gemini]
+display_name = "Google Gemini"
+decision_api = "gemini-decisions"
+base_url_env = "GEMINI_BASE_URL"
+api_key_env = "GEMINI_API_KEY"
+timeout_env = "GEMINI_TIMEOUT_S"
+default_decision_model = "gemini-decision-1"
+
+# ---- Decision Model Presets ----
 
 [decision.decision-gemini]
 provider = "bifrost"
@@ -17,8 +60,15 @@ display_name = "Decision (gemini-decision-1 direct)"
 description = "Google Gemini Decision 1 directly via GEMINI_API_KEY."
 supports_images = true
 
-# Optional `/v1/responses` generative & reasoning LLM presets.
-# Add entries under `[llm.<alias>]` for Bifrost, OpenAI, or Azure reasoning models:
+# Optional direct Microsoft Foundry SystemOne preset (`/providers/microsoft/v1/systemone`):
+# [decision.decision-systemone]
+# provider = "azure-systemone"
+# model = "Microsoft-Decision-1.1"
+# display_name = "Decision (Microsoft-Decision-1.1 via Azure SystemOne)"
+# description = "Direct Microsoft Foundry SystemOne endpoint with native image asset support."
+# supports_images = true
+
+# ---- Generative & Reasoning LLM Presets (`/v1/responses`) ----
 #
 # [llm.llm-example]
 # provider = "bifrost"

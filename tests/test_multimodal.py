@@ -80,16 +80,16 @@ def test_render_2048_board_png_size_and_compactness():
         won=True,
     )
 
-    png_bytes = render_2048_board_png(state, size=256)
+    png_bytes = render_2048_board_png(state, size=288)
     assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
-    # Flat-color 256x256 board PNG should stay compact (< 20 KB)
+    # Flat-color 288x288 board PNG should stay compact (< 20 KB)
     assert len(png_bytes) < 20_000
 
     with Image.open(io.BytesIO(png_bytes)) as img:
-        assert img.size == (256, 256)
+        assert img.size == (288, 288)
         assert img.mode == "RGB"
 
-    part = render_2048_board_image(state, size=256, detail="low")
+    part = render_2048_board_image(state, size=288, detail="low")
     assert part.mime_type == "image/png"
     assert part.detail == "low"
     assert part.data_base64 is not None
@@ -181,7 +181,7 @@ def test_decision_agent_image_mode_end_to_end_and_config_logging():
         prompt_registry=build_default_prompt_registry(),
         renderer_registry=build_default_renderer_registry(),
         observation_mode="image",
-        image_size=256,
+        image_size=288,
         image_detail="low",
         supports_images=True,
     )
@@ -193,7 +193,7 @@ def test_decision_agent_image_mode_end_to_end_and_config_logging():
 
     cfg = agent.get_config()
     assert cfg["observation_mode"] == "image"
-    assert cfg["image_size"] == 256
+    assert cfg["image_size"] == 288
     assert cfg["image_detail"] == "low"
 
 

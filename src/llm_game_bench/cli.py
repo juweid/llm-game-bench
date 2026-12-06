@@ -7,9 +7,9 @@ import sys
 from typing import Any
 
 from llm_game_bench.agents.llm.config import (
-    SUPPORTED_PROVIDERS,
     load_decision_presets,
     load_llm_presets,
+    load_providers,
     parse_agent_spec,
     resolve_llm_preset,
     resolve_preset_supports_images,
@@ -35,6 +35,14 @@ def _cmd_list(reg: Registry) -> int:
     for a in reg.list_agents(include_presets=False):
         compat = ", ".join(a.compatible_games) if a.compatible_games else "all games"
         print(f"  - {a.name:22s} {a.display_name} [{compat}] — {a.description}")
+
+    providers = load_providers()
+    if providers:
+        print("\nConfigured Providers (built-ins + models.toml `[providers.*]`):")
+        for prov in providers:
+            apis = [a for a in (prov.decision_api, prov.llm_api) if a]
+            api_str = ", ".join(apis) if apis else "none"
+            print(f"  - {prov.name:22s} {prov.display_name} [{api_str}]")
 
     decision_presets = [
         a for a in reg.list_agents(include_presets=True) if a.is_preset and a.kind == "decision"
@@ -188,9 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
     gui_p.add_argument("--agent", default="human", help="Initial agent name (default: human).")
     gui_p.add_argument(
         "--provider",
-        choices=list(SUPPORTED_PROVIDERS),
         default=None,
-        help="Initial decision provider (bifrost, openai, azure, gemini).",
+        help="Initial provider name (built-in or configured under `[providers.*]` in models.toml).",
     )
     gui_p.add_argument("--model", default=None, help="Initial model for the Decision Agent.")
     gui_p.add_argument(
@@ -247,9 +254,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bench_p.add_argument(
         "--provider",
-        choices=list(SUPPORTED_PROVIDERS),
         default=None,
-        help="Default provider for unprefixed `decision:<model>` specs.",
+        help="Default provider for unprefixed `decision:<model>` or `llm:<model>` specs.",
     )
     bench_p.add_argument(
         "--action-space",

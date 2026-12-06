@@ -8,7 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from llm_game_bench.agents.llm import (
+    AzureDecisionProvider,
     ChoiceAnswer,
+    ChoiceOption,
     ChoiceQuestion,
     ContextBuilder,
     DecisionAgent,
@@ -624,6 +626,202 @@ display_name = "Azure Luna"
     assert isinstance(build_decision_provider("bifrost"), OpenAIDecisionProvider)
     assert isinstance(build_decision_provider("openai"), OpenAIDecisionProvider)
     assert isinstance(build_decision_provider("azure"), OpenAIDecisionProvider)
+    assert isinstance(build_decision_provider("azure-systemone"), AzureDecisionProvider)
     assert isinstance(build_decision_provider("gemini"), GeminiDecisionProvider)
     with pytest.raises(ValueError):
         build_decision_provider("unknown-provider")
+
+
+def test_azure_systemone_multimodal_payload_and_response_parsing():
+    import json
+    from llm_game_bench.agents.llm.providers.azure_decisions import (
+        AzureDecisionProvider,
+        build_systemone_payload,
+        normalize_systemone_url,
+        parse_systemone_answer,
+    )
+
+    assert (
+        normalize_systemone_url("https://example.services.ai.azure.com")
+        == "https://example.services.ai.azure.com/providers/microsoft/v1/systemone"
+    )
+    assert (
+        normalize_systemone_url(
+            "https://example.services.ai.azure.com/providers/microsoft/v1/systemone/"
+        )
+        == "https://example.services.ai.azure.com/providers/microsoft/v1/systemone"
+    )
+
+    req = DecisionRequest(
+        model="Microsoft-Decision-1.1",
+        input=[
+            TextPart(text="Score: 120 | Turn: 10"),
+            ImagePart(data_base64="AAAA", mime_type="image/png", detail="low"),
+        ],
+        questions=[
+            ChoiceQuestion(
+                name="next_move",
+                instructions="Pick best move",
+                choices=[
+                    ChoiceOption(value="UP", description="Slide up"),
+                    ChoiceOption(value="LEFT", description="Slide left"),
+                ],
+            ),
+            PredicateQuestion(name="is_danger", instructions="Danger?"),
+            ScoreQuestion(
+                name="board_quality",
+                instructions="Rate board",
+                levels=[ScoreLevel(label="bad"), ScoreLevel(label="good")],
+            ),
+        ],
+    )
+    payload = build_systemone_payload(req)
+    assert payload["model"] == "Microsoft-Decision-1.1"
+    assert "Score: 120 | Turn: 10" in payload["state"]
+    assert "image:board_0.png" in payload["state"]
+    assert payload["assets"] == {
+        "board_0.png": {"type": "image", "format": "png", "data_base64": "AAAA"}
+    }
+    assert payload["questions"]["next_move"]["type"] == "choice"
+    assert payload["questions"]["next_move"]["criteria"] == {
+        "UP": "Slide up",
+        "LEFT": "Slide left",
+    }
+    assert payload["questions"]["is_danger"]["type"] == "noul"
+    assert payload["questions"]["board_quality"]["criteria"] == ["bad", "good"]
+
+    # End-to-end decide() with mocked HTTP transport
+    provider = AzureDecisionProvider(
+        base_url="https://example.services.ai.azure.com/providers/microsoft/v1/systemone",
+        api_key="test-key",
+    )
+    captured: dict[str, object] = {}
+
+    def fake_post(url, body, headers, timeout_s):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["body"] = body
+        return (
+            200,
+            json.dumps(
+                {
+                    "model": "Microsoft-Decision-1.1",
+                    "answers": {
+                        "next_move": {
+                            "type": "choice",
+                            "choice": "LEFT",
+                            "probabilities": {"LEFT": 0.82, "UP": 0.18},
+                        },
+                        "is_danger": {"type": "noul", "noul": 0.15},
+                        "board_quality": {
+                            "type": "score",
+                            "score": 1.0,
+                            "probabilities": {"0": 0.2, "1": 0.8},
+                        },
+                    },
+                    "usage": {"input_tokens": 312, "output_tokens": 0},
+                }
+            ),
+        )
+
+    provider._post_json = fake_post  # type: ignore[method-assign]
+    result = provider.decide(req)
+
+    assert captured["url"] == "https://example.services.ai.azure.com/providers/microsoft/v1/systemone"
+    assert captured["headers"]["api-key"] == "test-key"  # type: ignore[index]
+    assert result.input_tokens == 312
+    assert result.output_tokens == 0
+    choice_ans = result.get_choice("next_move")
+    assert choice_ans is not None
+    assert choice_ans.choice == "LEFT"
+    assert choice_ans.confidence == pytest.approx(0.82)
+    assert isinstance(result.answers["is_danger"], PredicateAnswer)
+    assert result.answers["is_danger"].probability == pytest.approx(0.15)
+    assert isinstance(result.answers["board_quality"], ScoreAnswer)
+    assert result.answers["board_quality"].probabilities == {"bad": 0.2, "good": 0.8}
+    assert isinstance(parse_systemone_answer("missing", None, None), RefusalAnswer)
+
+
+def test_configurable_providers_in_models_toml(tmp_path: Path, monkeypatch):
+    from llm_game_bench.agents.llm import (
+        OpenAIResponsesProvider,
+        build_llm_provider,
+        load_provider_config,
+        load_providers,
+    )
+
+    toml_file = tmp_path / "models.toml"
+    toml_file.write_text(
+        """
+[providers.foundry-eu]
+display_name = "Foundry EU (SystemOne)"
+decision_api = "azure-decisions"
+base_url_env = "FOUNDRY_EU_URL"
+api_key_env = "FOUNDRY_EU_KEY"
+timeout_s = 45.0
+
+[providers.openrouter]
+display_name = "OpenRouter"
+llm_api = "openai-responses"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+
+[providers.disabled-one]
+display_name = "Disabled Provider"
+llm_api = "openai-responses"
+enabled = false
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FOUNDRY_EU_URL", "https://eu.services.ai.azure.com")
+    monkeypatch.setenv("FOUNDRY_EU_KEY", "eu-secret")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-secret")
+
+    enabled_providers = load_providers(models_file=toml_file)
+    enabled_names = {p.name for p in enabled_providers}
+    # No hardcoded providers sneak in — ONLY enabled providers from models.toml
+    assert enabled_names == {"foundry-eu", "openrouter"}
+
+    # Config resolution from env vars + static base_url
+    eu_cfg = load_provider_config("foundry-eu", models_file=toml_file)
+    assert eu_cfg.base_url == "https://eu.services.ai.azure.com"
+    assert eu_cfg.api_key == "eu-secret"
+    assert eu_cfg.timeout_s == 45.0
+
+    or_cfg = load_provider_config("openrouter", models_file=toml_file)
+    assert or_cfg.base_url == "https://openrouter.ai/api/v1"
+    assert or_cfg.api_key == "or-secret"
+
+    # Built-in example providers like gemini & openai must NOT require a base_url
+    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "oai-secret")
+    gem_cfg = load_provider_config("gemini")
+    assert gem_cfg.base_url is None
+    assert gem_cfg.api_key == "gem-secret"
+    oai_cfg = load_provider_config("openai")
+    assert oai_cfg.base_url is None
+    assert oai_cfg.api_key == "oai-secret"
+
+    # Factory routes by configured protocol adapter
+    assert isinstance(
+        build_decision_provider("foundry-eu", models_file=toml_file),
+        AzureDecisionProvider,
+    )
+    assert isinstance(
+        build_llm_provider("openrouter", models_file=toml_file),
+        OpenAIResponsesProvider,
+    )
+    with pytest.raises(ValueError, match="does not define a `decision_api`"):
+        build_decision_provider("openrouter", models_file=toml_file)
+    with pytest.raises(ValueError, match="does not define an `llm_api`"):
+        build_llm_provider("foundry-eu", models_file=toml_file)
+
+    # parse_agent_spec recognizes custom providers from models.toml
+    assert parse_agent_spec(
+        "decision:foundry-eu:Microsoft-Decision-1.1", models_file=toml_file
+    ) == ("decision", {"provider_name": "foundry-eu", "model": "Microsoft-Decision-1.1"})
+    assert parse_agent_spec(
+        "llm:openrouter:openai/gpt-5.4-mini", models_file=toml_file
+    ) == ("llm", {"provider_name": "openrouter", "model": "openai/gpt-5.4-mini"})

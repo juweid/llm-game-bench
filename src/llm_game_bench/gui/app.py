@@ -131,7 +131,7 @@ def launch_gui(
     prompt_variant: str = "default",
     observation_mode: str = "text",
     image_detail: str = "low",
-    image_size: int = 256,
+    image_size: int = 288,
     reasoning_effort: str | None = None,
     runs_dir: str | Path = "runs",
     registry: Registry | None = None,

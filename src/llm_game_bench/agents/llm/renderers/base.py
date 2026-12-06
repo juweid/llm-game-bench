@@ -9,7 +9,7 @@ from llm_game_bench.core.types import GameState
 
 type ImageDetail = Literal["low", "high", "auto"]
 SUPPORTED_IMAGE_DETAILS: tuple[ImageDetail, ...] = ("low", "auto", "high")
-DEFAULT_IMAGE_SIZE = 256
+DEFAULT_IMAGE_SIZE = 288
 DEFAULT_IMAGE_DETAIL: ImageDetail = "low"
 
 

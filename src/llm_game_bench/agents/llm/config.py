@@ -1,22 +1,31 @@
-"""Configuration, `.env` / `models.toml` loading, and multi-provider model presets."""
+"""Configuration, `.env` / `models.toml` loading, configurable providers, and model presets."""
 
 from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-SUPPORTED_PROVIDERS: tuple[str, ...] = ("bifrost", "openai", "azure", "gemini")
-SUPPORTED_LLM_PROVIDERS: tuple[str, ...] = ("bifrost", "openai", "azure")
+type DecisionAPIKind = Literal["openai-decisions", "azure-decisions", "gemini-decisions"]
+type LLMAPIKind = Literal["openai-responses"]
+
+DECISION_API_KINDS: tuple[DecisionAPIKind, ...] = (
+    "openai-decisions",
+    "azure-decisions",
+    "gemini-decisions",
+)
+LLM_API_KINDS: tuple[LLMAPIKind, ...] = ("openai-responses",)
+
 DEFAULT_DECISION_PROVIDER = "bifrost"
 DEFAULT_DECISION_MODEL = "gemini/gemini-decision-1"
 DEFAULT_LLM_PROVIDER = "bifrost"
 DEFAULT_LLM_MODEL = ""
 DEFAULT_MODELS_FILENAME = "models.toml"
+EXAMPLE_MODELS_FILENAME = "models.example.toml"
 
 
 def load_env_if_available() -> None:
@@ -37,76 +46,280 @@ class ProviderConfig(BaseModel):
     timeout_s: float = Field(default=30.0, gt=0.0)
 
 
-def _read_timeout(env_var: str, default: float = 30.0) -> float:
+@dataclass(frozen=True)
+class ProviderDefinition:
+    """Declarative provider instance mapping a name to protocol adapters and env settings."""
+
+    name: str
+    display_name: str
+    decision_api: DecisionAPIKind | None = None
+    llm_api: LLMAPIKind | None = None
+    base_url: str | None = None
+    base_url_env: str | None = None
+    fallback_base_url_env: str | None = None
+    fallback_base_url_contains: str | None = None
+    base_url_required: bool = False
+    api_key_env: str | None = None
+    fallback_api_key_env: str | None = None
+    allow_dummy_api_key: bool = False
+    timeout_env: str | None = None
+    fallback_timeout_env: str | None = None
+    timeout_s: float = 30.0
+    default_decision_model: str = ""
+    default_decision_model_env: str | None = None
+    default_llm_model: str = ""
+    default_llm_model_env: str | None = None
+    enabled: bool = True
+
+
+def _resolve_models_path(models_file: str | Path | None = None) -> Path:
+    if models_file is not None:
+        return Path(models_file)
+    env_path = os.getenv("LLM_GAME_BENCH_MODELS_FILE", "").strip()
+    if env_path:
+        return Path(env_path)
+    primary = Path(DEFAULT_MODELS_FILENAME)
+    if primary.is_file():
+        return primary
+    example = Path(EXAMPLE_MODELS_FILENAME)
+    if example.is_file():
+        return example
+    return primary
+
+
+def _read_timeout(env_var: str | None, default: float = 30.0) -> float:
+    if not env_var:
+        return default
     raw = os.getenv(env_var, "").strip()
     return float(raw) if raw else default
 
 
-def load_provider_config(provider: str) -> ProviderConfig:
-    """Resolve endpoint & credentials for `provider` from environment / `.env`."""
+def _optional_str(cfg: dict[str, Any], key: str, current: str | None = None) -> str | None:
+    if key not in cfg:
+        return current
+    raw = str(cfg[key]).strip()
+    return raw or None
+
+
+def _parse_provider_entry(
+    name: str,
+    cfg: dict[str, Any],
+    existing: ProviderDefinition | None,
+) -> ProviderDefinition:
+    norm_name = name.strip().lower()
+    base = existing or ProviderDefinition(
+        name=norm_name,
+        display_name=norm_name.replace("-", " ").replace("_", " ").title(),
+    )
+
+    decision_api = base.decision_api
+    if "decision_api" in cfg:
+        raw_dec = str(cfg["decision_api"]).strip().lower()
+        if not raw_dec or raw_dec == "none":
+            decision_api = None
+        elif raw_dec in DECISION_API_KINDS:
+            decision_api = raw_dec  # type: ignore[assignment]
+        else:
+            allowed = ", ".join(DECISION_API_KINDS)
+            raise ValueError(
+                f"Provider '{norm_name}' has invalid decision_api={raw_dec!r}. Allowed: {allowed}"
+            )
+
+    llm_api = base.llm_api
+    if "llm_api" in cfg:
+        raw_llm = str(cfg["llm_api"]).strip().lower()
+        if not raw_llm or raw_llm == "none":
+            llm_api = None
+        elif raw_llm in LLM_API_KINDS:
+            llm_api = raw_llm  # type: ignore[assignment]
+        else:
+            allowed = ", ".join(LLM_API_KINDS)
+            raise ValueError(
+                f"Provider '{norm_name}' has invalid llm_api={raw_llm!r}. Allowed: {allowed}"
+            )
+
+    base_url = _optional_str(cfg, "base_url", base.base_url)
+    base_url_env = _optional_str(cfg, "base_url_env", base.base_url_env)
+    fallback_base_url_env = _optional_str(
+        cfg, "fallback_base_url_env", base.fallback_base_url_env
+    )
+    fallback_base_url_contains = _optional_str(
+        cfg, "fallback_base_url_contains", base.fallback_base_url_contains
+    )
+    api_key_env = _optional_str(cfg, "api_key_env", base.api_key_env)
+    fallback_api_key_env = _optional_str(
+        cfg, "fallback_api_key_env", base.fallback_api_key_env
+    )
+    timeout_env = _optional_str(cfg, "timeout_env", base.timeout_env)
+    fallback_timeout_env = _optional_str(
+        cfg, "fallback_timeout_env", base.fallback_timeout_env
+    )
+
+    # Custom providers with base_url_env (and no static base_url) require the URL by default
+    base_url_required = base.base_url_required
+    if "base_url_required" in cfg and isinstance(cfg["base_url_required"], bool):
+        base_url_required = cfg["base_url_required"]
+
+    timeout_s = base.timeout_s
+    if "timeout_s" in cfg and isinstance(cfg["timeout_s"], (int, float)):
+        timeout_s = float(cfg["timeout_s"])
+
+    enabled = base.enabled
+    if "enabled" in cfg and isinstance(cfg["enabled"], bool):
+        enabled = cfg["enabled"]
+
+    allow_dummy = base.allow_dummy_api_key
+    if "allow_dummy_api_key" in cfg and isinstance(cfg["allow_dummy_api_key"], bool):
+        allow_dummy = cfg["allow_dummy_api_key"]
+
+    display_name = (
+        str(cfg["display_name"]).strip()
+        if "display_name" in cfg and str(cfg["display_name"]).strip()
+        else base.display_name
+    )
+
+    return replace(
+        base,
+        name=norm_name,
+        display_name=display_name,
+        decision_api=decision_api,
+        llm_api=llm_api,
+        base_url=base_url,
+        base_url_env=base_url_env,
+        fallback_base_url_env=fallback_base_url_env,
+        fallback_base_url_contains=fallback_base_url_contains,
+        base_url_required=base_url_required,
+        api_key_env=api_key_env,
+        fallback_api_key_env=fallback_api_key_env,
+        allow_dummy_api_key=allow_dummy,
+        timeout_env=timeout_env,
+        fallback_timeout_env=fallback_timeout_env,
+        timeout_s=timeout_s,
+        default_decision_model=(
+            str(cfg["default_decision_model"]).strip()
+            if "default_decision_model" in cfg
+            else base.default_decision_model
+        ),
+        default_decision_model_env=_optional_str(
+            cfg, "default_decision_model_env", base.default_decision_model_env
+        ),
+        default_llm_model=(
+            str(cfg["default_llm_model"]).strip()
+            if "default_llm_model" in cfg
+            else base.default_llm_model
+        ),
+        default_llm_model_env=_optional_str(
+            cfg, "default_llm_model_env", base.default_llm_model_env
+        ),
+        enabled=enabled,
+    )
+
+
+def load_providers(
+    models_file: str | Path | None = None,
+    *,
+    include_disabled: bool = False,
+) -> list[ProviderDefinition]:
+    """Load `[providers.*]` definitions from `models.toml` (or `models.example.toml` fallback)."""
     load_env_if_available()
+    providers_by_name: dict[str, ProviderDefinition] = {}
+
+    toml_path = _resolve_models_path(models_file)
+    if toml_path.is_file():
+        data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+        section = data.get("providers")
+        if isinstance(section, dict):
+            for raw_name, cfg in section.items():
+                if not isinstance(cfg, dict):
+                    continue
+                norm = str(raw_name).strip().lower()
+                if not norm:
+                    continue
+                providers_by_name[norm] = _parse_provider_entry(
+                    norm, cfg, providers_by_name.get(norm)
+                )
+
+    result = list(providers_by_name.values())
+    return result if include_disabled else [p for p in result if p.enabled]
+
+
+def get_provider_definition(
+    provider: str,
+    *,
+    models_file: str | Path | None = None,
+) -> ProviderDefinition:
+    """Look up a `ProviderDefinition` by name (including disabled built-ins if named)."""
     name = provider.strip().lower()
+    providers = load_providers(models_file=models_file, include_disabled=True)
+    for defn in providers:
+        if defn.name == name:
+            return defn
+    known = ", ".join(p.name for p in providers)
+    raise ValueError(f"Unknown provider '{provider}'. Configured providers: {known}")
 
-    if name == "bifrost":
-        base_url = os.getenv("BIFROST_BASE_URL", "").strip()
-        if not base_url or "your-bifrost-server" in base_url:
-            raise ValueError(
-                "BIFROST_BASE_URL is not configured. Set it in `.env` or your environment "
-                "(e.g., BIFROST_BASE_URL=http://localhost:8080/v1)."
+
+def _is_placeholder_url(url: str) -> bool:
+    lower = url.lower()
+    return "your-bifrost-server" in lower or "your-resource" in lower
+
+
+def load_provider_config(
+    provider: str,
+    *,
+    models_file: str | Path | None = None,
+) -> ProviderConfig:
+    """Resolve endpoint & credentials for `provider` from `models.toml` + `.env`."""
+    load_env_if_available()
+    defn = get_provider_definition(provider, models_file=models_file)
+
+    # Resolve base URL (env var takes precedence over static base_url, then optional fallback env)
+    base_url = ""
+    if defn.base_url_env:
+        base_url = os.getenv(defn.base_url_env, "").strip()
+    if not base_url and defn.base_url:
+        base_url = defn.base_url.strip()
+    if not base_url and defn.fallback_base_url_env:
+        fb = os.getenv(defn.fallback_base_url_env, "").strip()
+        if fb and (
+            not defn.fallback_base_url_contains
+            or defn.fallback_base_url_contains.lower() in fb.lower()
+        ):
+            base_url = fb
+
+    if defn.base_url_required and (not base_url or _is_placeholder_url(base_url)):
+        env_hint = defn.base_url_env or f"{defn.name.upper().replace('-', '_')}_BASE_URL"
+        raise ValueError(
+            f"{env_hint} is not configured for provider '{defn.name}'. "
+            "Set it in `.env` or set `base_url` in `models.toml`."
+        )
+
+    # Resolve API key from env vars
+    api_key = ""
+    if defn.api_key_env:
+        api_key = os.getenv(defn.api_key_env, "").strip()
+    if not api_key and defn.fallback_api_key_env:
+        api_key = os.getenv(defn.fallback_api_key_env, "").strip()
+    if not api_key:
+        if defn.allow_dummy_api_key:
+            api_key = "dummy"
+        elif defn.api_key_env:
+            fb_part = (
+                f" (or {defn.fallback_api_key_env})" if defn.fallback_api_key_env else ""
             )
-        api_key = os.getenv("BIFROST_API_KEY", "").strip() or "dummy"
-        return ProviderConfig(
-            provider="bifrost",
-            base_url=base_url,
-            api_key=api_key,
-            timeout_s=_read_timeout("BIFROST_TIMEOUT_S"),
-        )
-
-    if name == "openai":
-        api_key = os.getenv("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            raise ValueError("OPENAI_API_KEY is not configured. Set it in `.env` or your environment.")
-        base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
-        return ProviderConfig(
-            provider="openai",
-            base_url=base_url,
-            api_key=api_key,
-            timeout_s=_read_timeout("OPENAI_TIMEOUT_S"),
-        )
-
-    if name == "azure":
-        base_url = os.getenv("AZURE_OPENAI_BASE_URL", "").strip()
-        if not base_url or "your-resource" in base_url:
             raise ValueError(
-                "AZURE_OPENAI_BASE_URL is not configured. Set it in `.env` "
-                "(e.g., https://<resource>.openai.azure.com/openai/v1/)."
+                f"{defn.api_key_env}{fb_part} is not configured for provider '{defn.name}'. "
+                "Set it in `.env` or your environment."
             )
-        api_key = os.getenv("AZURE_OPENAI_API_KEY", "").strip()
-        if not api_key:
-            raise ValueError(
-                "AZURE_OPENAI_API_KEY is not configured. Set it in `.env` or your environment."
-            )
-        return ProviderConfig(
-            provider="azure",
-            base_url=base_url,
-            api_key=api_key,
-            timeout_s=_read_timeout("AZURE_OPENAI_TIMEOUT_S"),
-        )
 
-    if name == "gemini":
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        if not api_key:
-            raise ValueError("GEMINI_API_KEY is not configured. Set it in `.env` or your environment.")
-        base_url = os.getenv("GEMINI_BASE_URL", "").strip() or None
-        return ProviderConfig(
-            provider="gemini",
-            base_url=base_url,
-            api_key=api_key,
-            timeout_s=_read_timeout("GEMINI_TIMEOUT_S"),
-        )
+    fallback_timeout = _read_timeout(defn.fallback_timeout_env, default=defn.timeout_s)
+    timeout_s = _read_timeout(defn.timeout_env, default=fallback_timeout)
 
-    supported = ", ".join(SUPPORTED_PROVIDERS)
-    raise ValueError(f"Unknown decision provider '{provider}'. Supported: {supported}")
+    return ProviderConfig(
+        provider=defn.name,
+        base_url=base_url or None,
+        api_key=api_key,
+        timeout_s=timeout_s,
+    )
 
 
 @dataclass(frozen=True)
@@ -141,26 +354,35 @@ BUILTIN_DECISION_PRESETS: tuple[DecisionModelPreset, ...] = (
 )
 
 
-def default_decision_provider() -> str:
-    """Return the default decision provider from `.env` or `'bifrost'`."""
+def default_decision_provider(models_file: str | Path | None = None) -> str:
+    """Return the default decision provider from `.env` or first enabled decision provider."""
     load_env_if_available()
+    enabled = [p.name for p in load_providers(models_file=models_file) if p.decision_api]
     raw = os.getenv("DEFAULT_DECISION_PROVIDER", "").strip().lower()
-    return raw if raw in SUPPORTED_PROVIDERS else DEFAULT_DECISION_PROVIDER
+    if raw and raw in enabled:
+        return raw
+    if DEFAULT_DECISION_PROVIDER in enabled:
+        return DEFAULT_DECISION_PROVIDER
+    return enabled[0] if enabled else DEFAULT_DECISION_PROVIDER
 
 
-def default_decision_model(provider: str | None = None) -> str:
-    """Return a sensible default model for `provider`."""
+def default_decision_model(
+    provider: str | None = None,
+    *,
+    models_file: str | Path | None = None,
+) -> str:
+    """Return a sensible default decision model for `provider`."""
     load_env_if_available()
-    prov = (provider or default_decision_provider()).strip().lower()
-    if prov == "bifrost":
-        return os.getenv("BIFROST_DECISION_MODEL", "").strip() or DEFAULT_DECISION_MODEL
-    if prov == "gemini":
-        return "gemini-decision-1"
-    if prov == "openai":
-        return os.getenv("OPENAI_DECISION_MODEL", "").strip()
-    if prov == "azure":
-        return os.getenv("AZURE_DECISION_MODEL", "").strip()
-    return DEFAULT_DECISION_MODEL
+    prov = (provider or default_decision_provider(models_file)).strip().lower()
+    try:
+        defn = get_provider_definition(prov, models_file=models_file)
+    except ValueError:
+        return DEFAULT_DECISION_MODEL
+    if defn.default_decision_model_env:
+        env_val = os.getenv(defn.default_decision_model_env, "").strip()
+        if env_val:
+            return env_val
+    return defn.default_decision_model
 
 
 def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
@@ -210,12 +432,7 @@ def load_decision_presets(models_file: str | Path | None = None) -> list[Decisio
         p.alias: p for p in BUILTIN_DECISION_PRESETS
     }
 
-    # 1. Optional models.toml (explicit path, env var, or ./models.toml)
-    toml_path = (
-        Path(models_file)
-        if models_file is not None
-        else Path(os.getenv("LLM_GAME_BENCH_MODELS_FILE", DEFAULT_MODELS_FILENAME))
-    )
+    toml_path = _resolve_models_path(models_file)
     for preset in _load_toml_presets(toml_path):
         existing = presets_by_alias.get(preset.alias)
         if (
@@ -225,17 +442,9 @@ def load_decision_presets(models_file: str | Path | None = None) -> list[Decisio
             and existing.model == preset.model
             and existing.supports_images is not None
         ):
-            preset = DecisionModelPreset(
-                alias=preset.alias,
-                display_name=preset.display_name,
-                provider=preset.provider,
-                model=preset.model,
-                description=preset.description,
-                supports_images=existing.supports_images,
-            )
+            preset = replace(preset, supports_images=existing.supports_images)
         presets_by_alias[preset.alias] = preset
 
-    # 2. Optional Bifrost comma-separated shorthand in `.env`
     raw = os.getenv("BIFROST_DECISION_MODELS", "").strip()
     if raw:
         for idx, entry in enumerate(item.strip() for item in raw.split(",") if item.strip()):
@@ -256,9 +465,8 @@ def load_decision_presets(models_file: str | Path | None = None) -> list[Decisio
                 description=f"Decision model '{model}' via Bifrost /v1/decisions.",
             )
 
-    # Ensure configured BIFROST_DECISION_MODEL is always present for Bifrost selection
-    bifrost_default = default_decision_model("bifrost")
-    if not any(
+    bifrost_default = default_decision_model("bifrost", models_file=models_file)
+    if bifrost_default and not any(
         p.provider == "bifrost" and p.model == bifrost_default
         for p in presets_by_alias.values()
     ):
@@ -289,24 +497,35 @@ class LLMModelPreset:
     supports_structured_output: bool = True
 
 
-def default_llm_provider() -> str:
-    """Return the default LLM provider from `.env` or `'bifrost'`."""
+def default_llm_provider(models_file: str | Path | None = None) -> str:
+    """Return the default LLM provider from `.env` or first enabled LLM provider."""
     load_env_if_available()
+    enabled = [p.name for p in load_providers(models_file=models_file) if p.llm_api]
     raw = os.getenv("DEFAULT_LLM_PROVIDER", "").strip().lower()
-    return raw if raw in SUPPORTED_LLM_PROVIDERS else DEFAULT_LLM_PROVIDER
+    if raw and raw in enabled:
+        return raw
+    if DEFAULT_LLM_PROVIDER in enabled:
+        return DEFAULT_LLM_PROVIDER
+    return enabled[0] if enabled else DEFAULT_LLM_PROVIDER
 
 
-def default_llm_model(provider: str | None = None) -> str:
+def default_llm_model(
+    provider: str | None = None,
+    *,
+    models_file: str | Path | None = None,
+) -> str:
     """Return a sensible default `/v1/responses` model for `provider`."""
     load_env_if_available()
-    prov = (provider or default_llm_provider()).strip().lower()
-    if prov == "bifrost":
-        return os.getenv("BIFROST_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
-    if prov == "openai":
-        return os.getenv("OPENAI_LLM_MODEL", "").strip()
-    if prov == "azure":
-        return os.getenv("AZURE_LLM_MODEL", "").strip()
-    return DEFAULT_LLM_MODEL
+    prov = (provider or default_llm_provider(models_file)).strip().lower()
+    try:
+        defn = get_provider_definition(prov, models_file=models_file)
+    except ValueError:
+        return DEFAULT_LLM_MODEL
+    if defn.default_llm_model_env:
+        env_val = os.getenv(defn.default_llm_model_env, "").strip()
+        if env_val:
+            return env_val
+    return defn.default_llm_model
 
 
 def _load_toml_llm_presets(path: Path) -> list[LLMModelPreset]:
@@ -367,11 +586,7 @@ def load_llm_presets(models_file: str | Path | None = None) -> list[LLMModelPres
     load_env_if_available()
     presets_by_alias: dict[str, LLMModelPreset] = {}
 
-    toml_path = (
-        Path(models_file)
-        if models_file is not None
-        else Path(os.getenv("LLM_GAME_BENCH_MODELS_FILE", DEFAULT_MODELS_FILENAME))
-    )
+    toml_path = _resolve_models_path(models_file)
     for preset in _load_toml_llm_presets(toml_path):
         presets_by_alias[preset.alias] = preset
 
@@ -395,7 +610,7 @@ def load_llm_presets(models_file: str | Path | None = None) -> list[LLMModelPres
                 description=f"LLM '{model}' via Bifrost /v1/responses.",
             )
 
-    bifrost_default = default_llm_model("bifrost")
+    bifrost_default = default_llm_model("bifrost", models_file=models_file)
     if bifrost_default and not any(
         p.provider == "bifrost" and p.model == bifrost_default
         for p in presets_by_alias.values()
@@ -440,7 +655,12 @@ def resolve_preset_supports_images(
     return None
 
 
-def parse_agent_spec(raw_spec: str) -> tuple[str, dict[str, Any]]:
+def parse_agent_spec(
+    raw_spec: str,
+    *,
+    known_providers: set[str] | frozenset[str] | tuple[str, ...] | None = None,
+    models_file: str | Path | None = None,
+) -> tuple[str, dict[str, Any]]:
     """Parse an agent spec string into `(registered_agent_name, extra_kwargs)`.
 
     Supported forms:
@@ -448,6 +668,7 @@ def parse_agent_spec(raw_spec: str) -> tuple[str, dict[str, Any]]:
       - `'decision-gemini'` -> `('decision-gemini', {})`
       - `'decision:gemini/gemini-decision-1'` -> `('decision', {'model': 'gemini/gemini-decision-1'})`
       - `'decision:openai:gpt-6-luna'` -> `('decision', {'provider_name': 'openai', 'model': 'gpt-6-luna'})`
+      - `'llm:openrouter:openai/gpt-5.4-mini'` -> `('llm', {'provider_name': 'openrouter', 'model': 'openai/gpt-5.4-mini'})`
     """
     if ":" not in raw_spec:
         return raw_spec, {}
@@ -462,7 +683,15 @@ def parse_agent_spec(raw_spec: str) -> tuple[str, dict[str, Any]]:
 
     if ":" in rest:
         maybe_provider, maybe_model = rest.split(":", 1)
-        if maybe_provider.strip().lower() in SUPPORTED_PROVIDERS and maybe_model.strip():
+        provider_set = (
+            {p.strip().lower() for p in known_providers}
+            if known_providers is not None
+            else {
+                p.name
+                for p in load_providers(models_file=models_file, include_disabled=True)
+            }
+        )
+        if maybe_provider.strip().lower() in provider_set and maybe_model.strip():
             return agent_name, {
                 "provider_name": maybe_provider.strip().lower(),
                 "model": maybe_model.strip(),

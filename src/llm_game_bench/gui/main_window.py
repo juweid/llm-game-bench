@@ -30,16 +30,16 @@ from PySide6.QtWidgets import (
 )
 
 from llm_game_bench.agents.llm.config import (
-    SUPPORTED_LLM_PROVIDERS,
-    SUPPORTED_PROVIDERS,
     DecisionModelPreset,
     LLMModelPreset,
+    ProviderDefinition,
     default_decision_model,
     default_decision_provider,
     default_llm_model,
     default_llm_provider,
     load_decision_presets,
     load_llm_presets,
+    load_providers,
     parse_agent_spec,
     resolve_llm_preset,
     resolve_preset_supports_images,
@@ -109,6 +109,7 @@ class WorkbenchWindow(QMainWindow):
         registry: Registry | None = None,
         decision_presets: list[DecisionModelPreset] | None = None,
         llm_presets: list[LLMModelPreset] | None = None,
+        providers: list[ProviderDefinition] | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("llm-game-bench — Desktop Workbench")
@@ -150,6 +151,9 @@ class WorkbenchWindow(QMainWindow):
         )
         self._llm_presets: list[LLMModelPreset] = (
             list(llm_presets) if llm_presets is not None else load_llm_presets()
+        )
+        self._providers: list[ProviderDefinition] = (
+            list(providers) if providers is not None else load_providers()
         )
         self._prompt_registry = build_default_prompt_registry()
         self._renderer_registry = build_default_renderer_registry()
@@ -251,17 +255,9 @@ class WorkbenchWindow(QMainWindow):
         cfg_grid.addWidget(self.depth_label, 2, 0)
         cfg_grid.addWidget(self.depth_combo, 2, 1, 1, 2)
 
-        # Decision Agent controls (shown only when "decision" is selected)
+        # Model-based Agent controls (shared by Decision Agent & LLM Agent)
         self.provider_label = QLabel("Provider:")
         self.provider_combo = _configure_sidebar_combo(QComboBox())
-        provider_labels = {
-            "bifrost": "Bifrost Gateway",
-            "openai": "OpenAI",
-            "azure": "Azure AI Foundry",
-            "gemini": "Google Gemini",
-        }
-        for prov in SUPPORTED_PROVIDERS:
-            self.provider_combo.addItem(provider_labels.get(prov, prov.title()), userData=prov)
         self.provider_combo.currentIndexChanged.connect(self._on_decision_provider_changed)
         cfg_grid.addWidget(self.provider_label, 3, 0)
         cfg_grid.addWidget(self.provider_combo, 3, 1, 1, 2)
@@ -465,26 +461,30 @@ class WorkbenchWindow(QMainWindow):
     def _populate_providers_for_agent(
         self, agent_name: str, *, selected_provider: str | None = None
     ) -> None:
-        provider_labels = {
-            "bifrost": "Bifrost Gateway",
-            "openai": "OpenAI",
-            "azure": "Azure AI Foundry",
-            "gemini": "Google Gemini",
-        }
-        providers = SUPPORTED_LLM_PROVIDERS if agent_name == "llm" else SUPPORTED_PROVIDERS
+        is_llm = agent_name == "llm"
+        available = [
+            p
+            for p in self._providers
+            if (p.llm_api is not None if is_llm else p.decision_api is not None)
+        ]
+        available_names = [p.name for p in available]
         current = selected_provider or self.provider_combo.currentData()
-        default_prov = (
-            default_llm_provider() if agent_name == "llm" else default_decision_provider()
-        )
-        target = current if current in providers else default_prov
+        default_prov = default_llm_provider() if is_llm else default_decision_provider()
+        if current in available_names:
+            target = current
+        elif default_prov in available_names:
+            target = default_prov
+        else:
+            target = available_names[0] if available_names else ""
 
         self.provider_combo.blockSignals(True)
         self.provider_combo.clear()
-        for prov in providers:
-            self.provider_combo.addItem(provider_labels.get(prov, prov.title()), userData=prov)
-        idx = self.provider_combo.findData(target)
-        if idx >= 0:
-            self.provider_combo.setCurrentIndex(idx)
+        for prov in available:
+            self.provider_combo.addItem(prov.display_name, userData=prov.name)
+        if target:
+            idx = self.provider_combo.findData(target)
+            if idx >= 0:
+                self.provider_combo.setCurrentIndex(idx)
         self.provider_combo.blockSignals(False)
 
     def _populate_models_for_provider(

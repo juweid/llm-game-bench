@@ -256,3 +256,61 @@ def test_gui_llm_agent_controls_and_reasoning_gating(tmp_path: Path):
     assert win.obs_mode_combo.currentData() == "text"
     assert getattr(win._agent, "reasoning_effort", None) is None
     win.close()
+
+
+def test_gui_loads_custom_and_disabled_providers_from_models_toml(tmp_path: Path, monkeypatch):
+    toml_file = tmp_path / "models.toml"
+    toml_file.write_text(
+        """
+[providers.foundry-eu]
+display_name = "Foundry EU"
+decision_api = "azure-decisions"
+base_url_env = "FOUNDRY_EU_URL"
+api_key_env = "FOUNDRY_EU_KEY"
+
+[providers.openrouter]
+display_name = "OpenRouter"
+llm_api = "openai-responses"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+
+[providers.openai]
+enabled = false
+
+[decision.eu-dec]
+provider = "foundry-eu"
+model = "Microsoft-Decision-1.1"
+supports_images = true
+
+[llm.or-llm]
+provider = "openrouter"
+model = "openai/gpt-5.4-mini"
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LLM_GAME_BENCH_MODELS_FILE", str(toml_file))
+
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="decision",
+        initial_provider="foundry-eu",
+        runs_dir=tmp_path,
+    )
+    dec_providers = [
+        win.provider_combo.itemData(i) for i in range(win.provider_combo.count())
+    ]
+    assert dec_providers == ["foundry-eu"]
+    assert win.provider_combo.currentData() == "foundry-eu"
+    assert win.model_combo.currentData() == "Microsoft-Decision-1.1"
+
+    # Switch to LLM Agent -> shows OpenRouter only, hides Decision-only Foundry EU & disabled openai
+    llm_idx = win.agent_combo.findData("llm")
+    assert llm_idx >= 0
+    win.agent_combo.setCurrentIndex(llm_idx)
+    app.processEvents()
+    llm_providers = [
+        win.provider_combo.itemData(i) for i in range(win.provider_combo.count())
+    ]
+    assert llm_providers == ["openrouter"]
+    win.close()
