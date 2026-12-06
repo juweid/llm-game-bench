@@ -425,3 +425,47 @@ def test_gui_switches_between_2048_and_generic_game_cleanly(tmp_path: Path):
     assert win.highlight_title.text() == "MAX TILE"
     assert win.agent_combo.findData("expectimax-2048") >= 0
     win.close()
+
+
+def test_gui_forfeit_closes_logger_and_play_starts_fresh_run(tmp_path: Path):
+    from llm_game_bench.core.types import AgentResponse
+
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="match3",
+        initial_agent="random",
+        initial_seed=42,
+        runs_dir=tmp_path,
+    )
+    assert win._logger is not None
+
+    # Simulate an agent forfeit arriving from a worker
+    win._on_worker_move_ready(
+        win._generation_id,
+        AgentResponse(action=None, forfeit=True, reasoning="Forfeited"),
+    )
+    assert win._run_finalized is True
+    assert win._logger is None
+    assert win.status_badge.text() == "Forfeited"
+    assert win.status_badge.property("statusKind") == "error"
+    assert not win.alert_banner.isHidden()
+    assert "FORFEITED" in win.alert_banner.text()
+    assert not win.step_btn.isEnabled()
+    assert win.play_pause_btn.text() == "Restart"
+
+    # Stepping a forfeited run is a safe no-op (never writes to a closed logger)
+    prev_gen = win._generation_id
+    win.step_once()
+    assert win._move_in_flight is False
+    assert win._generation_id == prev_gen
+
+    # Pressing Play/Restart after a forfeit cleanly starts a new game with a fresh logger
+    win.toggle_play_pause()
+    assert win._generation_id == prev_gen + 1
+    assert win._run_finalized is False
+    assert win._logger is not None
+    assert win.alert_banner.isHidden()
+    assert win.step_btn.isEnabled()
+    win._stop_ai()
+    assert _wait_until(app, lambda: not win._move_in_flight, timeout_s=3.0)
+    win.close()

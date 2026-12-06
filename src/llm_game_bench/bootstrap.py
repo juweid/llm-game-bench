@@ -11,12 +11,14 @@ from llm_game_bench.agents import (
     Heuristic2048Agent,
     HumanAgent,
     LLMAgent,
+    LookaheadMatch3Agent,
     RandomAgent,
     SafeBFSSnakeAgent,
 )
 from llm_game_bench.agents.llm.config import load_decision_presets, load_llm_presets
 from llm_game_bench.agents.llm.prompts import (
     PROMPT_VARIANTS_2048,
+    PROMPT_VARIANTS_MATCH3,
     PROMPT_VARIANTS_MINESWEEPER,
     PROMPT_VARIANTS_SNAKE,
     PromptRegistry,
@@ -24,11 +26,12 @@ from llm_game_bench.agents.llm.prompts import (
 from llm_game_bench.agents.llm.renderers import (
     RendererRegistry,
     render_2048_board_image,
+    render_match3_board_image,
     render_minesweeper_board_image,
     render_snake_board_image,
 )
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
-from llm_game_bench.games import Game2048, GameMinesweeper, GameSnake
+from llm_game_bench.games import Game2048, GameMatch3, GameMinesweeper, GameSnake
 
 
 def build_default_prompt_registry() -> PromptRegistry:
@@ -40,6 +43,8 @@ def build_default_prompt_registry() -> PromptRegistry:
         prompts.register(GameSnake.name, spec, variant=variant)
     for variant, spec in PROMPT_VARIANTS_MINESWEEPER.items():
         prompts.register(GameMinesweeper.name, spec, variant=variant)
+    for variant, spec in PROMPT_VARIANTS_MATCH3.items():
+        prompts.register(GameMatch3.name, spec, variant=variant)
     return prompts
 
 
@@ -49,6 +54,7 @@ def build_default_renderer_registry() -> RendererRegistry:
     renderers.register(Game2048.name, render_2048_board_image)
     renderers.register(GameSnake.name, render_snake_board_image)
     renderers.register(GameMinesweeper.name, render_minesweeper_board_image)
+    renderers.register(GameMatch3.name, render_match3_board_image)
     return renderers
 
 
@@ -81,6 +87,14 @@ def build_default_registry() -> Registry:
             display_name=GameMinesweeper.display_name,
             factory=GameMinesweeper,
             description="Classic 9x9 Minesweeper (10 mines) with first-click safety and multi-planner support.",
+        )
+    )
+    reg.register_game(
+        GameSpec(
+            name=GameMatch3.name,
+            display_name=GameMatch3.display_name,
+            factory=GameMatch3,
+            description="Classic 6x6 Match-3 (5 gems, 25 moves) with gravity cascades and multi-planner scoring.",
         )
     )
 
@@ -144,6 +158,16 @@ def build_default_registry() -> Registry:
             compatible_games=(GameMinesweeper.name,),
             kind="classical",
             description="Coupled-subset logical deduction with exact component mine probability fallback.",
+        )
+    )
+    reg.register_agent(
+        AgentSpec(
+            name="lookahead-match3",
+            display_name="Lookahead Solver (Match-3)",
+            factory=LookaheadMatch3Agent,
+            compatible_games=(GameMatch3.name,),
+            kind="classical",
+            description="Fair 2-ply deterministic gravity & cascade lookahead without peeking at unseen refills.",
         )
     )
     reg.register_agent(

@@ -159,6 +159,11 @@ class WorkbenchWindow(QMainWindow):
         self._step_timer.setSingleShot(True)
         self._step_timer.timeout.connect(self._request_ai_move)
 
+        self._thinking_started_at: float = 0.0
+        self._thinking_timer = QTimer(self)
+        self._thinking_timer.setInterval(500)
+        self._thinking_timer.timeout.connect(self._update_thinking_elapsed)
+
         self._decision_presets: list[DecisionModelPreset] = (
             list(decision_presets)
             if decision_presets is not None
@@ -225,6 +230,12 @@ class WorkbenchWindow(QMainWindow):
         for card in (c_score, c_highlight, c_turn, c_lat):
             metrics_row.addWidget(card)
         left_col.addLayout(metrics_row)
+
+        self.alert_banner = QLabel("")
+        self.alert_banner.setObjectName("AlertBanner")
+        self.alert_banner.setWordWrap(True)
+        self.alert_banner.setVisible(False)
+        left_col.addWidget(self.alert_banner)
 
         self._board_stack = QStackedWidget()
         self._board_stack.setSizePolicy(
@@ -868,7 +879,9 @@ class WorkbenchWindow(QMainWindow):
         self._auto_playing = False
         self._step_pending = False
         self._step_timer.stop()
-        self.play_pause_btn.setText("Play")
+        self._thinking_timer.stop()
+        if not self._run_finalized:
+            self.play_pause_btn.setText("Play")
 
     def _close_logger(self) -> None:
         if self._logger is not None:
@@ -880,6 +893,10 @@ class WorkbenchWindow(QMainWindow):
         self._close_logger()
         self._generation_id += 1
         self._move_in_flight = False
+        self._run_finalized = False
+        self.alert_banner.setVisible(False)
+        self.alert_banner.setText("")
+        self.play_pause_btn.setText("Play")
 
         game_name = self._current_game_name()
         agent_name = self.agent_combo.currentData() or "human"
@@ -992,7 +1009,7 @@ class WorkbenchWindow(QMainWindow):
             self.tel_tokens.setText("0 in / 0 out")
             self.tel_invalid.setText("0")
             self.tel_run_dir.setText("—")
-            self._set_status("No LLM Model Configured")
+            self._set_status("No LLM Model Configured", kind="error")
             if self.board_widget is not None:
                 self.board_widget.set_human_mode(False)
             self._update_display(state)
@@ -1041,7 +1058,8 @@ class WorkbenchWindow(QMainWindow):
         self.tel_tokens.setText("0 in / 0 out")
         self.tel_invalid.setText("0")
         self._set_status(
-            self._ui_spec.human_turn_status if is_human else "Paused (Press Play or Step)"
+            self._ui_spec.human_turn_status if is_human else "Paused (Press Play or Step)",
+            kind="idle",
         )
         if self.board_widget is not None:
             self.board_widget.set_human_mode(is_human)
@@ -1049,8 +1067,27 @@ class WorkbenchWindow(QMainWindow):
         if self.board_widget is not None:
             self.board_widget.setFocus()
 
-    def _set_status(self, text: str) -> None:
+    def _set_status(self, text: str, *, kind: str = "idle") -> None:
         self.status_badge.setText(text)
+        if self.status_badge.property("statusKind") != kind:
+            self.status_badge.setProperty("statusKind", kind)
+            style = self.status_badge.style()
+            if style is not None:
+                style.unpolish(self.status_badge)
+                style.polish(self.status_badge)
+            self.status_badge.update()
+
+    def _show_alert(self, text: str) -> None:
+        self.alert_banner.setText(text)
+        self.alert_banner.setVisible(True)
+
+    def _update_thinking_elapsed(self) -> None:
+        if not self._move_in_flight:
+            self._thinking_timer.stop()
+            return
+        elapsed_s = int(time.perf_counter() - self._thinking_started_at)
+        if elapsed_s >= 1:
+            self._set_status(f"Thinking... ({elapsed_s}s)", kind="thinking")
 
     def _update_display(self, state) -> None:
         if self.board_widget is not None:
@@ -1074,7 +1111,12 @@ class WorkbenchWindow(QMainWindow):
         self.tel_tokens.setText(tok_text)
         self.tel_invalid.setText(str(inv))
 
-    def _finalize_run(self, *, forfeited: bool = False) -> None:
+    def _finalize_run(
+        self,
+        *,
+        forfeited: bool = False,
+        reason: str | None = None,
+    ) -> None:
         if self._run_finalized or self._game is None or self._agent is None:
             return
         self._run_finalized = True
@@ -1092,13 +1134,26 @@ class WorkbenchWindow(QMainWindow):
         self._agent.on_game_end(summary)
         if self._logger is not None:
             self._logger.finish_run(summary)
+            self._logger = None
 
-        status = (
-            f"{self._ui_spec.win_status} — Done"
-            if summary.won
-            else ("Forfeited" if forfeited else "Game Over")
-        )
-        self._set_status(status)
+        if summary.won:
+            status = f"{self._ui_spec.win_status} — Done"
+            status_kind = "won"
+        elif forfeited:
+            status = "Forfeited"
+            status_kind = "error"
+            detail = f" — {reason}" if reason else ""
+            self._show_alert(
+                f"RUN FORFEITED{detail}. Press Restart or R to start a new game."
+            )
+        else:
+            status = "Game Over"
+            status_kind = "gameover"
+
+        self._set_status(status, kind=status_kind)
+        if not self._agent.is_human:
+            self.step_btn.setEnabled(False)
+            self.play_pause_btn.setText("Restart")
         extra_metric = ""
         if self._ui_spec.highlight_metric is not None:
             key, label = self._ui_spec.highlight_metric
@@ -1110,9 +1165,13 @@ class WorkbenchWindow(QMainWindow):
             f"Avg: {summary.avg_latency_ms:.2f} ms ==="
         )
 
+    def _is_run_finished(self) -> bool:
+        return self._game is None or self._game.is_over() or self._run_finalized
+
     def _apply_agent_response(self, response: AgentResponse) -> None:
-        if self._game is None or self._game.is_over():
+        if self._is_run_finished():
             return
+        assert self._game is not None
 
         record, after_state = apply_turn(
             self._game,
@@ -1126,7 +1185,7 @@ class WorkbenchWindow(QMainWindow):
 
         if record.forfeit:
             self._update_display(after_state)
-            self._finalize_run(forfeited=True)
+            self._finalize_run(forfeited=True, reason=record.reasoning)
             return
 
         self.tel_last_move.setText(f"{record.action} ({record.latency_ms:.1f} ms)")
@@ -1147,49 +1206,49 @@ class WorkbenchWindow(QMainWindow):
         if record.is_over:
             self._finalize_run(forfeited=False)
         elif after_state.won:
-            self._set_status(f"{self._ui_spec.win_status} Continuing...")
+            self._set_status(f"{self._ui_spec.win_status} Continuing...", kind="won")
 
     # ------------------------------------------------------------------ Human & AI control
 
     def _handle_human_move(self, action: str) -> None:
         if self._game is None or self._agent is None or not self._agent.is_human:
             return
-        if self._game.is_over():
+        if self._is_run_finished():
             return
         if action not in self._game.legal_actions():
-            self._set_status(f"Illegal Move: {action}")
+            self._set_status(f"Illegal Move: {action}", kind="error")
             return
         latency_ms = (time.perf_counter() - self._human_turn_start) * 1000.0
         self._human_turn_start = time.perf_counter()
-        self._set_status(self._ui_spec.human_turn_status)
+        self._set_status(self._ui_spec.human_turn_status, kind="idle")
         self._apply_agent_response(AgentResponse(action=action, latency_ms=round(latency_ms, 3)))
 
     def toggle_play_pause(self) -> None:
         if self._game is None or self._agent is None or self._agent.is_human:
             return
-        if self._game.is_over():
+        if self._is_run_finished():
             self.start_new_game()
         if self._auto_playing:
             self._stop_ai()
-            self._set_status("Paused")
+            self._set_status("Paused", kind="idle")
         else:
             self._auto_playing = True
             self.play_pause_btn.setText("Pause")
-            self._set_status("Thinking...")
+            self._set_status("Thinking...", kind="thinking")
             if not self._move_in_flight:
                 self._request_ai_move()
 
     def step_once(self) -> None:
         if self._game is None or self._agent is None or self._agent.is_human:
             return
-        if self._game.is_over():
+        if self._is_run_finished():
             return
         if self._move_in_flight:
             return
         self._auto_playing = False
         self.play_pause_btn.setText("Play")
         self._step_pending = True
-        self._set_status("Thinking...")
+        self._set_status("Thinking...", kind="thinking")
         self._request_ai_move()
 
     def _cleanup_worker(self, worker: AgentMoveWorker) -> None:
@@ -1199,14 +1258,16 @@ class WorkbenchWindow(QMainWindow):
     def _request_ai_move(self) -> None:
         if self._game is None or self._agent is None or self._agent.is_human:
             return
-        if self._game.is_over():
+        if self._is_run_finished():
             self._finalize_run(forfeited=False)
             return
         if self._move_in_flight:
             return
 
         self._move_in_flight = True
-        self._set_status("Thinking...")
+        self._thinking_started_at = time.perf_counter()
+        self._set_status("Thinking...", kind="thinking")
+        self._thinking_timer.start()
         worker = AgentMoveWorker(
             generation_id=self._generation_id,
             agent=self._agent,
@@ -1223,25 +1284,28 @@ class WorkbenchWindow(QMainWindow):
         if generation_id != self._generation_id:
             return
         self._move_in_flight = False
+        self._thinking_timer.stop()
         self._apply_agent_response(response)
         self._step_pending = False
 
-        if self._game is not None and not self._game.is_over():
+        if not self._is_run_finished():
             if self._auto_playing:
                 delay = self.delay_slider.value()
-                self._set_status("Running...")
+                self._set_status("Running...", kind="active")
                 # Always schedule via QTimer (even at 0 ms) so Qt processes repaints
                 # cleanly and never races with the retiring QThread's isRunning() state.
                 self._step_timer.start(max(0, delay))
             else:
-                self._set_status("Paused")
+                self._set_status("Paused", kind="idle")
 
     def _on_worker_failed(self, generation_id: int, error_message: str) -> None:
         if generation_id != self._generation_id:
             return
         self._move_in_flight = False
+        self._thinking_timer.stop()
         self._stop_ai()
-        self._set_status("Agent Error")
+        self._set_status("Agent Error", kind="error")
+        self._show_alert(f"AGENT ERROR — {error_message}")
         self.log_view.appendPlainText(f"[ERROR] {error_message}")
 
     # ------------------------------------------------------------------ Keyboard shortcuts
@@ -1277,6 +1341,10 @@ class WorkbenchWindow(QMainWindow):
         self._stop_ai()
         self._generation_id += 1
         self._move_in_flight = False
+        self._run_finalized = False
+        self.alert_banner.setVisible(False)
+        self.alert_banner.setText("")
+        self.play_pause_btn.setText("Play")
         for worker in list(self._active_workers):
             if worker.isRunning():
                 worker.wait(1500)

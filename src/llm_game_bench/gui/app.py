@@ -25,11 +25,44 @@ QMainWindow, QWidget {
 }
 #StatusBadge {
     background-color: #1E293B;
-    border: 1px solid #334155;
+    border: 1px solid #475569;
     border-radius: 12px;
     padding: 4px 12px;
+    font-weight: 700;
+    color: #CBD5E1;
+}
+#StatusBadge[statusKind="active"] {
+    background-color: #0C4A6E;
+    border: 1px solid #38BDF8;
+    color: #E0F2FE;
+}
+#StatusBadge[statusKind="thinking"] {
+    background-color: #422006;
+    border: 1px solid #F59E0B;
+    color: #FDE68A;
+}
+#StatusBadge[statusKind="won"] {
+    background-color: #14532D;
+    border: 1px solid #4ADE80;
+    color: #DCFCE7;
+}
+#StatusBadge[statusKind="gameover"] {
+    background-color: #334155;
+    border: 1px solid #F59E0B;
+    color: #FEF3C7;
+}
+#StatusBadge[statusKind="error"] {
+    background-color: #7F1D1D;
+    border: 1px solid #F87171;
+    color: #FEE2E2;
+}
+#AlertBanner {
+    background-color: #450A0A;
+    border: 1.5px solid #EF4444;
+    border-radius: 10px;
+    padding: 8px 12px;
     font-weight: 600;
-    color: #38BDF8;
+    color: #FECACA;
 }
 #MetricCard {
     background-color: #1E293B;

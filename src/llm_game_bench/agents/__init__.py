@@ -7,6 +7,7 @@ from llm_game_bench.agents.solvers import (
     ConstraintMinesweeperAgent,
     Expectimax2048Agent,
     Heuristic2048Agent,
+    LookaheadMatch3Agent,
     SafeBFSSnakeAgent,
 )
 
@@ -17,6 +18,7 @@ __all__ = [
     "Heuristic2048Agent",
     "HumanAgent",
     "LLMAgent",
+    "LookaheadMatch3Agent",
     "RandomAgent",
     "SafeBFSSnakeAgent",
 ]
