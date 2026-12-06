@@ -47,6 +47,13 @@ class TurnContext(BaseModel):
     primary_question_name: str = "next_move"
 
 
+class TurnLLMContext(BaseModel):
+    """Rendered system instructions + multimodal user input for `/v1/responses` LLMs."""
+
+    instructions: str
+    input: DecisionInput
+
+
 class ContextBuilder(ABC):
     """Base strategy for constructing per-turn context (stateless, history, or multimodal)."""
 
@@ -63,6 +70,30 @@ class ContextBuilder(ABC):
         feedback: list[str] | None = None,
     ) -> TurnContext:
         """Construct the input payload and decision questions for the current turn."""
+
+    def build_llm_context(
+        self,
+        game: Game,
+        *,
+        candidate_actions: list[str],
+        include_legal_actions: bool = True,
+        structured_output: bool = True,
+        feedback: list[str] | None = None,
+    ) -> TurnLLMContext:
+        """Construct instructions and user input for a generative/reasoning LLM."""
+        turn = self.build_decision_context(
+            game,
+            candidate_actions=candidate_actions,
+            include_legal_actions=include_legal_actions,
+            feedback=feedback,
+        )
+        candidates_str = ", ".join(candidate_actions)
+        fmt = (
+            f'Respond with JSON matching {{"action": "<move>"}} choosing from: {candidates_str}.'
+            if structured_output
+            else f"Respond with ONLY the chosen action name from: {candidates_str}."
+        )
+        return TurnLLMContext(instructions=fmt, input=turn.input)
 
     def record_turn(self, state: GameState, action: str | None) -> None:
         """Optional hook called after each turn so stateful builders can record history."""
@@ -192,4 +223,63 @@ class StatelessContext(ContextBuilder):
             input="\n".join(parts),
             questions=questions,
             primary_question_name=spec.action_question_name,
+        )
+
+    def build_llm_context(
+        self,
+        game: Game,
+        *,
+        candidate_actions: list[str],
+        include_legal_actions: bool = True,
+        structured_output: bool = True,
+        feedback: list[str] | None = None,
+    ) -> TurnLLMContext:
+        spec = self._resolve_prompt_spec(game)
+        is_image = self.observation_mode in IMAGE_OBSERVATION_MODES
+        rules = (spec.visual_system_rules or spec.system_rules) if is_image else spec.system_rules
+
+        candidates_str = ", ".join(candidate_actions)
+        if structured_output:
+            output_rule = (
+                f'Return a JSON object {{"action": "<move>"}} where <move> is one of: '
+                f"{candidates_str}."
+            )
+        else:
+            output_rule = f"Reply with ONLY one action name from: {candidates_str}."
+
+        instructions = "\n\n".join([rules, spec.action_instructions, output_rule])
+
+        if is_image:
+            state = game.get_state()
+            image_part = self._render_image(game, state)
+            status_fields = [f"Score: {state.score}", f"Turn: {state.turn}"]
+            if include_legal_actions:
+                status_fields.append(f"Legal Actions: {', '.join(game.legal_actions())}")
+            user_parts = [" | ".join(status_fields)]
+            if feedback:
+                user_parts.append("")
+                user_parts.append("Corrections from previous attempt(s) on this exact turn:")
+                for line in feedback:
+                    user_parts.append(f"- {line}")
+            return TurnLLMContext(
+                instructions=instructions,
+                input=[TextPart(text="\n".join(user_parts)), image_part],
+            )
+
+        user_parts = [
+            spec.observation_header,
+            game.format_observation(
+                mode=self.observation_mode,
+                include_legal_actions=include_legal_actions,
+            ),
+        ]
+        if feedback:
+            user_parts.append("")
+            user_parts.append("Corrections from previous attempt(s) on this exact turn:")
+            for line in feedback:
+                user_parts.append(f"- {line}")
+
+        return TurnLLMContext(
+            instructions=instructions,
+            input="\n".join(user_parts),
         )

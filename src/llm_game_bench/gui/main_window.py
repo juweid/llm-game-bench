@@ -30,15 +30,22 @@ from PySide6.QtWidgets import (
 )
 
 from llm_game_bench.agents.llm.config import (
+    SUPPORTED_LLM_PROVIDERS,
     SUPPORTED_PROVIDERS,
     DecisionModelPreset,
+    LLMModelPreset,
     default_decision_model,
     default_decision_provider,
+    default_llm_model,
+    default_llm_provider,
     load_decision_presets,
+    load_llm_presets,
     parse_agent_spec,
+    resolve_llm_preset,
     resolve_preset_supports_images,
 )
 from llm_game_bench.agents.llm.context import IMAGE_OBSERVATION_MODES
+from llm_game_bench.agents.llm.providers import SUPPORTED_REASONING_EFFORTS
 from llm_game_bench.agents.llm.renderers import DEFAULT_IMAGE_DETAIL, DEFAULT_IMAGE_SIZE
 
 from llm_game_bench.benchmark.logger import JSONLRunLogger
@@ -97,9 +104,11 @@ class WorkbenchWindow(QMainWindow):
         initial_observation_mode: str = "text",
         initial_image_detail: str = DEFAULT_IMAGE_DETAIL,
         initial_image_size: int = DEFAULT_IMAGE_SIZE,
+        initial_reasoning_effort: str | None = None,
         runs_dir: str | Path = "runs",
         registry: Registry | None = None,
         decision_presets: list[DecisionModelPreset] | None = None,
+        llm_presets: list[LLMModelPreset] | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("llm-game-bench — Desktop Workbench")
@@ -139,6 +148,9 @@ class WorkbenchWindow(QMainWindow):
             if decision_presets is not None
             else load_decision_presets()
         )
+        self._llm_presets: list[LLMModelPreset] = (
+            list(llm_presets) if llm_presets is not None else load_llm_presets()
+        )
         self._prompt_registry = build_default_prompt_registry()
         self._renderer_registry = build_default_renderer_registry()
         self._image_size: int = max(96, int(initial_image_size))
@@ -151,6 +163,7 @@ class WorkbenchWindow(QMainWindow):
             initial_prompt_variant=initial_prompt_variant,
             initial_observation_mode=initial_observation_mode,
             initial_image_detail=initial_image_detail,
+            initial_reasoning_effort=initial_reasoning_effort,
         )
         self.seed_spin.setValue(initial_seed)
         self.start_new_game()
@@ -319,23 +332,45 @@ class WorkbenchWindow(QMainWindow):
         cfg_grid.addWidget(self.obs_mode_label, 7, 0)
         cfg_grid.addWidget(self._decision_obs_widget, 7, 1, 1, 2)
 
-        cfg_grid.addWidget(QLabel("Seed:"), 8, 0)
+        self.reasoning_effort_label = QLabel("Effort:")
+        self.reasoning_effort_combo = _configure_sidebar_combo(QComboBox())
+        self.reasoning_effort_combo.addItem("Default", userData=None)
+        effort_labels = {
+            "none": "None",
+            "minimal": "Minimal",
+            "low": "Low",
+            "medium": "Medium",
+            "high": "High",
+            "xhigh": "XHigh",
+            "max": "Max",
+        }
+        for effort in SUPPORTED_REASONING_EFFORTS:
+            self.reasoning_effort_combo.addItem(
+                effort_labels.get(effort, effort.title()), userData=effort
+            )
+        self.reasoning_effort_combo.currentIndexChanged.connect(
+            self._on_decision_config_changed
+        )
+        cfg_grid.addWidget(self.reasoning_effort_label, 8, 0)
+        cfg_grid.addWidget(self.reasoning_effort_combo, 8, 1, 1, 2)
+
+        cfg_grid.addWidget(QLabel("Seed:"), 9, 0)
         self.seed_spin = QSpinBox()
         self.seed_spin.setRange(0, 999_999_999)
-        cfg_grid.addWidget(self.seed_spin, 8, 1)
+        cfg_grid.addWidget(self.seed_spin, 9, 1)
 
         self.rand_seed_btn = QPushButton("Random")
         self.rand_seed_btn.clicked.connect(self._randomize_seed)
-        cfg_grid.addWidget(self.rand_seed_btn, 8, 2)
+        cfg_grid.addWidget(self.rand_seed_btn, 9, 2)
 
         self.save_logs_chk = QCheckBox("Save JSONL logs to runs/")
         self.save_logs_chk.setChecked(True)
-        cfg_grid.addWidget(self.save_logs_chk, 9, 0, 1, 3)
+        cfg_grid.addWidget(self.save_logs_chk, 10, 0, 1, 3)
 
         self.new_game_btn = QPushButton("New Game")
         self.new_game_btn.setObjectName("PrimaryButton")
         self.new_game_btn.clicked.connect(self.start_new_game)
-        cfg_grid.addWidget(self.new_game_btn, 10, 0, 1, 3)
+        cfg_grid.addWidget(self.new_game_btn, 11, 0, 1, 3)
 
         right_col.addWidget(cfg_box)
 
@@ -427,17 +462,53 @@ class WorkbenchWindow(QMainWindow):
         right_scroll.setWidget(right_panel)
         main_layout.addWidget(right_scroll)
 
-    def _populate_models_for_provider(
-        self, provider: str, *, selected_model: str | None = None
+    def _populate_providers_for_agent(
+        self, agent_name: str, *, selected_provider: str | None = None
     ) -> None:
+        provider_labels = {
+            "bifrost": "Bifrost Gateway",
+            "openai": "OpenAI",
+            "azure": "Azure AI Foundry",
+            "gemini": "Google Gemini",
+        }
+        providers = SUPPORTED_LLM_PROVIDERS if agent_name == "llm" else SUPPORTED_PROVIDERS
+        current = selected_provider or self.provider_combo.currentData()
+        default_prov = (
+            default_llm_provider() if agent_name == "llm" else default_decision_provider()
+        )
+        target = current if current in providers else default_prov
+
+        self.provider_combo.blockSignals(True)
+        self.provider_combo.clear()
+        for prov in providers:
+            self.provider_combo.addItem(provider_labels.get(prov, prov.title()), userData=prov)
+        idx = self.provider_combo.findData(target)
+        if idx >= 0:
+            self.provider_combo.setCurrentIndex(idx)
+        self.provider_combo.blockSignals(False)
+
+    def _populate_models_for_provider(
+        self,
+        provider: str,
+        *,
+        agent_name: str | None = None,
+        selected_model: str | None = None,
+    ) -> None:
+        active_agent = agent_name or self.agent_combo.currentData() or "decision"
+        is_llm = active_agent == "llm"
+        presets = self._llm_presets if is_llm else self._decision_presets
+
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
         seen_models: list[str] = []
-        for preset in self._decision_presets:
+        for preset in presets:
             if preset.provider == provider and preset.model not in seen_models:
                 self.model_combo.addItem(preset.model, userData=preset.model)
                 seen_models.append(preset.model)
-        target = selected_model or default_decision_model(provider)
+        fallback_default = (
+            default_llm_model(provider) if is_llm else default_decision_model(provider)
+        )
+        target = selected_model or fallback_default
         if target:
             if target not in seen_models:
                 self.model_combo.addItem(target, userData=target)
@@ -446,7 +517,8 @@ class WorkbenchWindow(QMainWindow):
             if idx >= 0:
                 self.model_combo.setCurrentIndex(idx)
         if not seen_models:
-            self.model_combo.addItem("(No models configured — add in models.toml)", userData="")
+            section = "[llm.<alias>]" if is_llm else "[decision.<alias>]"
+            self.model_combo.addItem(f"(No models configured — add {section} in models.toml)", userData="")
             self.model_combo.setEnabled(False)
         else:
             self.model_combo.setEnabled(True)
@@ -473,24 +545,33 @@ class WorkbenchWindow(QMainWindow):
                 self.prompt_variant_combo.setCurrentIndex(idx)
         self.prompt_variant_combo.blockSignals(False)
 
-    def _sync_observation_capabilities(self) -> None:
-        """Enable/disable image observation modes based on game renderer & model capability."""
+    def _sync_observation_capabilities(self, *, agent_name: str | None = None) -> None:
+        """Enable/disable image, invalid-policy, and reasoning controls per active model."""
+        active_agent = agent_name or self.agent_combo.currentData() or "decision"
+        is_llm = active_agent == "llm"
         game_name = self.game_combo.currentData() or "2048"
-        provider_name = self.provider_combo.currentData() or default_decision_provider()
+        default_prov = default_llm_provider() if is_llm else default_decision_provider()
+        provider_name = self.provider_combo.currentData() or default_prov
         selected_model = str(self.model_combo.currentData() or "").strip()
-        model_text = selected_model or default_decision_model(provider_name)
+        model_text = selected_model or (
+            default_llm_model(provider_name) if is_llm else default_decision_model(provider_name)
+        )
 
+        # 1. Image observation capability gating
         game_supports_images = self._renderer_registry.supports(game_name)
-        model_supports_images = resolve_preset_supports_images(
-            self._decision_presets, provider_name, model_text
+        presets = self._llm_presets if is_llm else self._decision_presets
+        model_supports_images = (
+            resolve_preset_supports_images(presets, provider_name, model_text)
+            if model_text
+            else None
         )
         images_allowed = game_supports_images and (model_supports_images is not False)
 
-        model_obj = self.obs_mode_combo.model()
-        if isinstance(model_obj, QStandardItemModel):
+        obs_model_obj = self.obs_mode_combo.model()
+        if isinstance(obs_model_obj, QStandardItemModel):
             for idx in range(self.obs_mode_combo.count()):
                 mode = self.obs_mode_combo.itemData(idx)
-                item = model_obj.item(idx)
+                item = obs_model_obj.item(idx)
                 if item is not None:
                     item.setEnabled(
                         images_allowed if mode in IMAGE_OBSERVATION_MODES else True
@@ -518,6 +599,70 @@ class WorkbenchWindow(QMainWindow):
         is_image_mode = self.obs_mode_combo.currentData() in IMAGE_OBSERVATION_MODES
         self.image_detail_combo.setEnabled(is_image_mode)
 
+        # 2. Invalid fallback policy gating (`prob_fallback` applies only to Decision Models)
+        inv_model_obj = self.invalid_policy_combo.model()
+        if isinstance(inv_model_obj, QStandardItemModel):
+            for idx in range(self.invalid_policy_combo.count()):
+                policy = self.invalid_policy_combo.itemData(idx)
+                item = inv_model_obj.item(idx)
+                if item is not None:
+                    item.setEnabled(not is_llm if policy == "prob_fallback" else True)
+        if is_llm and self.invalid_policy_combo.currentData() == "prob_fallback":
+            self.invalid_policy_combo.blockSignals(True)
+            forfeit_idx = self.invalid_policy_combo.findData("forfeit")
+            if forfeit_idx >= 0:
+                self.invalid_policy_combo.setCurrentIndex(forfeit_idx)
+            self.invalid_policy_combo.blockSignals(False)
+
+        # 3. Reasoning effort capability gating (LLM Agent only)
+        if is_llm:
+            llm_preset = (
+                resolve_llm_preset(self._llm_presets, provider_name, model_text)
+                if model_text
+                else None
+            )
+            supports_reasoning = (
+                llm_preset.supports_reasoning if llm_preset is not None else None
+            )
+            allowed_efforts = (
+                llm_preset.reasoning_efforts
+                if llm_preset is not None and llm_preset.reasoning_efforts
+                else SUPPORTED_REASONING_EFFORTS
+            )
+            effort_labels = {
+                "none": "None",
+                "minimal": "Minimal",
+                "low": "Low",
+                "medium": "Medium",
+                "high": "High",
+                "xhigh": "XHigh",
+                "max": "Max",
+            }
+            cur_effort = self.reasoning_effort_combo.currentData()
+            self.reasoning_effort_combo.blockSignals(True)
+            self.reasoning_effort_combo.clear()
+            self.reasoning_effort_combo.addItem("Default", userData=None)
+            if supports_reasoning is False:
+                self.reasoning_effort_combo.setCurrentIndex(0)
+                self.reasoning_effort_combo.setEnabled(False)
+                self.reasoning_effort_combo.setToolTip(
+                    f"Model '{model_text}' is configured without reasoning effort "
+                    "(supports_reasoning = false in models.toml)."
+                )
+            else:
+                for effort_val in allowed_efforts:
+                    self.reasoning_effort_combo.addItem(
+                        effort_labels.get(effort_val, effort_val.title()),
+                        userData=effort_val,
+                    )
+                restore_idx = self.reasoning_effort_combo.findData(cur_effort)
+                self.reasoning_effort_combo.setCurrentIndex(
+                    restore_idx if restore_idx >= 0 else 0
+                )
+                self.reasoning_effort_combo.setEnabled(True)
+                self.reasoning_effort_combo.setToolTip("")
+            self.reasoning_effort_combo.blockSignals(False)
+
     def _populate_selectors(
         self,
         *,
@@ -528,6 +673,7 @@ class WorkbenchWindow(QMainWindow):
         initial_prompt_variant: str = "default",
         initial_observation_mode: str = "text",
         initial_image_detail: str = DEFAULT_IMAGE_DETAIL,
+        initial_reasoning_effort: str | None = None,
     ) -> None:
         self.game_combo.blockSignals(True)
         self.game_combo.clear()
@@ -538,27 +684,34 @@ class WorkbenchWindow(QMainWindow):
             self.game_combo.setCurrentIndex(idx)
         self.game_combo.blockSignals(False)
 
-        # Populate Decision Provider + Model presets from CLI spec or defaults
+        # Populate Decision / LLM Provider + Model presets from CLI spec or defaults
         resolved_agent, parsed_kwargs = parse_agent_spec(initial_agent)
         selected_provider = initial_provider or parsed_kwargs.get("provider_name")
         selected_model = initial_model or parsed_kwargs.get("model")
-        if resolved_agent != "decision":
+        if resolved_agent not in ("decision", "llm"):
             for preset in self._decision_presets:
                 if preset.alias == resolved_agent:
                     resolved_agent = "decision"
                     selected_provider = selected_provider or preset.provider
                     selected_model = selected_model or preset.model
                     break
+        if resolved_agent not in ("decision", "llm"):
+            for preset in self._llm_presets:
+                if preset.alias == resolved_agent:
+                    resolved_agent = "llm"
+                    selected_provider = selected_provider or preset.provider
+                    selected_model = selected_model or preset.model
+                    break
 
-        resolved_provider = selected_provider or default_decision_provider()
-        self.provider_combo.blockSignals(True)
-        p_idx = self.provider_combo.findData(resolved_provider)
-        if p_idx >= 0:
-            self.provider_combo.setCurrentIndex(p_idx)
-        self.provider_combo.blockSignals(False)
+        target_kind = "llm" if resolved_agent == "llm" else "decision"
+        self._populate_providers_for_agent(target_kind, selected_provider=selected_provider)
+        resolved_provider = self.provider_combo.currentData() or (
+            default_llm_provider() if target_kind == "llm" else default_decision_provider()
+        )
 
         self._populate_models_for_provider(
-            self.provider_combo.currentData() or resolved_provider,
+            resolved_provider,
+            agent_name=target_kind,
             selected_model=selected_model,
         )
         self._populate_prompt_variants_for_game(
@@ -577,8 +730,13 @@ class WorkbenchWindow(QMainWindow):
             self.image_detail_combo.setCurrentIndex(det_idx)
         self.image_detail_combo.blockSignals(False)
 
-        self._sync_observation_capabilities()
+        self.reasoning_effort_combo.blockSignals(True)
+        eff_idx = self.reasoning_effort_combo.findData(initial_reasoning_effort)
+        self.reasoning_effort_combo.setCurrentIndex(eff_idx if eff_idx >= 0 else 0)
+        self.reasoning_effort_combo.blockSignals(False)
+
         self._refresh_agents_for_game(preferred_agent=resolved_agent)
+        self._sync_observation_capabilities(agent_name=target_kind)
 
     def _refresh_agents_for_game(self, preferred_agent: str | None = None) -> None:
         game_name = self.game_combo.currentData()
@@ -597,11 +755,19 @@ class WorkbenchWindow(QMainWindow):
     def _on_game_changed(self) -> None:
         game_name = self.game_combo.currentData() or "2048"
         self._populate_prompt_variants_for_game(game_name)
-        self._sync_observation_capabilities()
         self._refresh_agents_for_game()
+        self._sync_observation_capabilities()
         self.start_new_game()
 
     def _on_agent_changed(self) -> None:
+        agent_name = self.agent_combo.currentData() or "human"
+        if agent_name in ("decision", "llm"):
+            self._populate_providers_for_agent(agent_name)
+            provider = self.provider_combo.currentData() or (
+                default_llm_provider() if agent_name == "llm" else default_decision_provider()
+            )
+            self._populate_models_for_provider(provider, agent_name=agent_name)
+            self._sync_observation_capabilities(agent_name=agent_name)
         self.start_new_game()
 
     def _on_depth_changed(self) -> None:
@@ -609,20 +775,24 @@ class WorkbenchWindow(QMainWindow):
             self._agent.fixed_depth = self.depth_combo.currentData()
 
     def _on_decision_provider_changed(self) -> None:
-        provider = self.provider_combo.currentData() or default_decision_provider()
-        self._populate_models_for_provider(provider)
-        self._sync_observation_capabilities()
-        if self.agent_combo.currentData() == "decision":
+        agent_name = self.agent_combo.currentData() or "decision"
+        default_prov = (
+            default_llm_provider() if agent_name == "llm" else default_decision_provider()
+        )
+        provider = self.provider_combo.currentData() or default_prov
+        self._populate_models_for_provider(provider, agent_name=agent_name)
+        self._sync_observation_capabilities(agent_name=agent_name)
+        if agent_name in ("decision", "llm"):
             self.start_new_game()
 
     def _on_obs_mode_changed(self) -> None:
         self._sync_observation_capabilities()
-        if self.agent_combo.currentData() == "decision":
+        if self.agent_combo.currentData() in ("decision", "llm"):
             self.start_new_game()
 
     def _on_decision_config_changed(self) -> None:
         self._sync_observation_capabilities()
-        if self.agent_combo.currentData() == "decision":
+        if self.agent_combo.currentData() in ("decision", "llm"):
             self.start_new_game()
 
     def _randomize_seed(self) -> None:
@@ -651,11 +821,37 @@ class WorkbenchWindow(QMainWindow):
         self._seed = self.seed_spin.value()
 
         self._game = self._registry.create_game(game_name)
+        state = self._game.reset(seed=self._seed)
+
+        is_expectimax = agent_name == "expectimax-2048"
+        self.depth_label.setVisible(is_expectimax)
+        self.depth_combo.setVisible(is_expectimax)
+
+        is_decision = agent_name == "decision"
+        is_llm = agent_name == "llm"
+        is_model_agent = is_decision or is_llm
+        for widget in (
+            self.provider_label,
+            self.provider_combo,
+            self.model_label,
+            self.model_combo,
+            self.action_space_label,
+            self._decision_rules_widget,
+            self.prompt_variant_label,
+            self.prompt_variant_combo,
+            self.obs_mode_label,
+            self._decision_obs_widget,
+        ):
+            widget.setVisible(is_model_agent)
+        self.reasoning_effort_label.setVisible(is_llm)
+        self.reasoning_effort_combo.setVisible(is_llm)
+
         agent_kwargs = {}
-        if agent_name == "expectimax-2048":
+        missing_model = False
+        if is_expectimax:
             agent_kwargs["depth"] = self.depth_combo.currentData()
-        elif agent_name == "decision":
-            self._sync_observation_capabilities()
+        elif is_decision:
+            self._sync_observation_capabilities(agent_name="decision")
             provider_name = self.provider_combo.currentData() or default_decision_provider()
             selected_model = str(self.model_combo.currentData() or "").strip()
             model_text = selected_model or default_decision_model(provider_name)
@@ -677,28 +873,63 @@ class WorkbenchWindow(QMainWindow):
             )
             agent_kwargs["image_size"] = self._image_size
             agent_kwargs["supports_images"] = supports_images
+        elif is_llm:
+            self._sync_observation_capabilities(agent_name="llm")
+            provider_name = self.provider_combo.currentData() or default_llm_provider()
+            selected_model = str(self.model_combo.currentData() or "").strip()
+            model_text = selected_model or default_llm_model(provider_name)
+            if not model_text:
+                missing_model = True
+            else:
+                llm_preset = resolve_llm_preset(
+                    self._llm_presets, provider_name, model_text
+                )
+                agent_kwargs["provider_name"] = provider_name
+                agent_kwargs["model"] = model_text
+                agent_kwargs["action_space"] = (
+                    self.action_space_combo.currentData() or "legal"
+                )
+                inv_policy = self.invalid_policy_combo.currentData() or "forfeit"
+                agent_kwargs["on_invalid_exhausted"] = (
+                    "random_fallback" if inv_policy == "random_fallback" else "forfeit"
+                )
+                agent_kwargs["prompt_variant"] = (
+                    self.prompt_variant_combo.currentData() or "default"
+                )
+                agent_kwargs["observation_mode"] = self.obs_mode_combo.currentData() or "text"
+                agent_kwargs["image_detail"] = (
+                    self.image_detail_combo.currentData() or DEFAULT_IMAGE_DETAIL
+                )
+                agent_kwargs["image_size"] = self._image_size
+                agent_kwargs["reasoning_effort"] = self.reasoning_effort_combo.currentData()
+                if llm_preset is not None:
+                    agent_kwargs["supports_images"] = llm_preset.supports_images
+                    agent_kwargs["supports_reasoning"] = llm_preset.supports_reasoning
+                    agent_kwargs["allowed_reasoning_efforts"] = llm_preset.reasoning_efforts
+                    agent_kwargs["structured_output"] = llm_preset.supports_structured_output
+
+        if missing_model:
+            self._agent = None
+            self._turns = []
+            self._run_finalized = False
+            self.title_label.setText(f"{self._game.display_name} — LLM Agent (No Model)")
+            self.log_view.clear()
+            self.log_view.appendPlainText(
+                "No LLM model configured for this provider. Add a `[llm.<alias>]` entry in models.toml."
+            )
+            self.play_pause_btn.setEnabled(False)
+            self.step_btn.setEnabled(False)
+            self.delay_slider.setEnabled(False)
+            self.tel_last_move.setText("—")
+            self.tel_tokens.setText("0 in / 0 out")
+            self.tel_invalid.setText("0")
+            self.tel_run_dir.setText("—")
+            self._set_status("No LLM Model Configured")
+            self._update_display(state)
+            return
+
         self._agent = self._registry.create_agent(agent_name, **agent_kwargs)
-        state = self._game.reset(seed=self._seed)
         self._agent.on_game_start(self._game.name, self._seed)
-
-        is_expectimax = agent_name == "expectimax-2048"
-        self.depth_label.setVisible(is_expectimax)
-        self.depth_combo.setVisible(is_expectimax)
-
-        is_decision = agent_name == "decision"
-        for widget in (
-            self.provider_label,
-            self.provider_combo,
-            self.model_label,
-            self.model_combo,
-            self.action_space_label,
-            self._decision_rules_widget,
-            self.prompt_variant_label,
-            self.prompt_variant_combo,
-            self.obs_mode_label,
-            self._decision_obs_widget,
-        ):
-            widget.setVisible(is_decision)
 
         self._run_id = make_run_id(
             self._game.name,
@@ -759,8 +990,12 @@ class WorkbenchWindow(QMainWindow):
 
         in_tok = sum(t.input_tokens for t in self._turns)
         out_tok = sum(t.output_tokens for t in self._turns)
+        r_tok = sum(t.reasoning_tokens for t in self._turns)
         inv = sum(t.invalid_attempts for t in self._turns)
-        self.tel_tokens.setText(f"{in_tok:,} in / {out_tok:,} out")
+        tok_text = f"{in_tok:,} in / {out_tok:,} out"
+        if r_tok > 0:
+            tok_text += f" ({r_tok:,} rtok)"
+        self.tel_tokens.setText(tok_text)
         self.tel_invalid.setText(str(inv))
 
     def _finalize_run(self, *, forfeited: bool = False) -> None:

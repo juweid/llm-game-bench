@@ -11,8 +11,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 SUPPORTED_PROVIDERS: tuple[str, ...] = ("bifrost", "openai", "azure", "gemini")
+SUPPORTED_LLM_PROVIDERS: tuple[str, ...] = ("bifrost", "openai", "azure")
 DEFAULT_DECISION_PROVIDER = "bifrost"
 DEFAULT_DECISION_MODEL = "gemini/gemini-decision-1"
+DEFAULT_LLM_PROVIDER = "bifrost"
+DEFAULT_LLM_MODEL = ""
 DEFAULT_MODELS_FILENAME = "models.toml"
 
 
@@ -271,8 +274,160 @@ def load_decision_presets(models_file: str | Path | None = None) -> list[Decisio
     return list(presets_by_alias.values())
 
 
+@dataclass(frozen=True)
+class LLMModelPreset:
+    """Named preset for a generative/reasoning `/v1/responses` LLM."""
+
+    alias: str
+    display_name: str
+    provider: str
+    model: str
+    description: str = ""
+    supports_images: bool | None = None
+    supports_reasoning: bool | None = None
+    reasoning_efforts: tuple[str, ...] = ()
+    supports_structured_output: bool = True
+
+
+def default_llm_provider() -> str:
+    """Return the default LLM provider from `.env` or `'bifrost'`."""
+    load_env_if_available()
+    raw = os.getenv("DEFAULT_LLM_PROVIDER", "").strip().lower()
+    return raw if raw in SUPPORTED_LLM_PROVIDERS else DEFAULT_LLM_PROVIDER
+
+
+def default_llm_model(provider: str | None = None) -> str:
+    """Return a sensible default `/v1/responses` model for `provider`."""
+    load_env_if_available()
+    prov = (provider or default_llm_provider()).strip().lower()
+    if prov == "bifrost":
+        return os.getenv("BIFROST_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    if prov == "openai":
+        return os.getenv("OPENAI_LLM_MODEL", "").strip()
+    if prov == "azure":
+        return os.getenv("AZURE_LLM_MODEL", "").strip()
+    return DEFAULT_LLM_MODEL
+
+
+def _load_toml_llm_presets(path: Path) -> list[LLMModelPreset]:
+    if not path.is_file():
+        return []
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    section = data.get("llm")
+    if not isinstance(section, dict):
+        return []
+
+    loaded: list[LLMModelPreset] = []
+    for alias, cfg in section.items():
+        if not isinstance(cfg, dict):
+            continue
+        model = str(cfg.get("model", "")).strip()
+        if not model:
+            continue
+        provider = str(cfg.get("provider", DEFAULT_LLM_PROVIDER)).strip().lower()
+        short_label = model.split("/")[-1]
+        display_name = str(cfg.get("display_name", "")).strip() or (
+            f"LLM ({short_label} via {provider})"
+        )
+        description = str(cfg.get("description", "")).strip() or (
+            f"Generative/reasoning LLM '{model}' via {provider}."
+        )
+        raw_images = cfg.get("supports_images")
+        supports_images = raw_images if isinstance(raw_images, bool) else None
+        raw_reasoning = cfg.get("supports_reasoning")
+        supports_reasoning = raw_reasoning if isinstance(raw_reasoning, bool) else None
+        raw_efforts = cfg.get("reasoning_efforts")
+        efforts = (
+            tuple(str(e).strip().lower() for e in raw_efforts if str(e).strip())
+            if isinstance(raw_efforts, list)
+            else ()
+        )
+        raw_struct = cfg.get("supports_structured_output")
+        supports_structured_output = (
+            raw_struct if isinstance(raw_struct, bool) else True
+        )
+        loaded.append(
+            LLMModelPreset(
+                alias=str(alias).strip(),
+                display_name=display_name,
+                provider=provider,
+                model=model,
+                description=description,
+                supports_images=supports_images,
+                supports_reasoning=supports_reasoning,
+                reasoning_efforts=efforts,
+                supports_structured_output=supports_structured_output,
+            )
+        )
+    return loaded
+
+
+def load_llm_presets(models_file: str | Path | None = None) -> list[LLMModelPreset]:
+    """Build ordered `/v1/responses` LLM presets from `models.toml` and `.env`."""
+    load_env_if_available()
+    presets_by_alias: dict[str, LLMModelPreset] = {}
+
+    toml_path = (
+        Path(models_file)
+        if models_file is not None
+        else Path(os.getenv("LLM_GAME_BENCH_MODELS_FILE", DEFAULT_MODELS_FILENAME))
+    )
+    for preset in _load_toml_llm_presets(toml_path):
+        presets_by_alias[preset.alias] = preset
+
+    raw = os.getenv("BIFROST_LLM_MODELS", "").strip()
+    if raw:
+        for idx, entry in enumerate(item.strip() for item in raw.split(",") if item.strip()):
+            if "=" in entry:
+                alias, model = (part.strip() for part in entry.split("=", 1))
+            else:
+                model = entry
+                slug = model.split("/")[-1].lower().replace("_", "-").replace(" ", "-")
+                alias = f"llm-{slug}" if slug else f"llm-{idx + 1}"
+            if not alias or not model:
+                continue
+            short_label = model.split("/")[-1]
+            presets_by_alias[alias] = LLMModelPreset(
+                alias=alias,
+                display_name=f"LLM ({short_label} via bifrost)",
+                provider="bifrost",
+                model=model,
+                description=f"LLM '{model}' via Bifrost /v1/responses.",
+            )
+
+    bifrost_default = default_llm_model("bifrost")
+    if bifrost_default and not any(
+        p.provider == "bifrost" and p.model == bifrost_default
+        for p in presets_by_alias.values()
+    ):
+        short_label = bifrost_default.split("/")[-1]
+        presets_by_alias["llm-default"] = LLMModelPreset(
+            alias="llm-default",
+            display_name=f"LLM ({short_label} via bifrost)",
+            provider="bifrost",
+            model=bifrost_default,
+            description=f"Default LLM '{bifrost_default}' from BIFROST_LLM_MODEL.",
+        )
+
+    return list(presets_by_alias.values())
+
+
+def resolve_llm_preset(
+    presets: list[LLMModelPreset],
+    provider: str,
+    model: str,
+) -> LLMModelPreset | None:
+    """Return the matching `LLMModelPreset` for `(provider, model)`, or `None`."""
+    prov = provider.strip().lower()
+    mod = model.strip()
+    for preset in presets:
+        if preset.provider == prov and preset.model == mod:
+            return preset
+    return None
+
+
 def resolve_preset_supports_images(
-    presets: list[DecisionModelPreset],
+    presets: list[DecisionModelPreset] | list[LLMModelPreset],
     provider: str,
     model: str,
 ) -> bool | None:

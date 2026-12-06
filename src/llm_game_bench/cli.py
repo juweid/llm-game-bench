@@ -9,10 +9,13 @@ from typing import Any
 from llm_game_bench.agents.llm.config import (
     SUPPORTED_PROVIDERS,
     load_decision_presets,
+    load_llm_presets,
     parse_agent_spec,
+    resolve_llm_preset,
     resolve_preset_supports_images,
 )
 from llm_game_bench.agents.llm.context import SUPPORTED_OBSERVATION_MODES
+from llm_game_bench.agents.llm.providers import SUPPORTED_REASONING_EFFORTS
 from llm_game_bench.agents.llm.renderers import (
     DEFAULT_IMAGE_DETAIL,
     DEFAULT_IMAGE_SIZE,
@@ -33,23 +36,33 @@ def _cmd_list(reg: Registry) -> int:
         compat = ", ".join(a.compatible_games) if a.compatible_games else "all games"
         print(f"  - {a.name:22s} {a.display_name} [{compat}] — {a.description}")
 
-    presets = [a for a in reg.list_agents(include_presets=True) if a.is_preset]
-    if presets:
+    decision_presets = [
+        a for a in reg.list_agents(include_presets=True) if a.is_preset and a.kind == "decision"
+    ]
+    if decision_presets:
         print("\nDecision Model Presets (built-ins + models.toml + .env):")
-        for p in presets:
+        for p in decision_presets:
             print(f"  - {p.name:22s} {p.display_name} — {p.description}")
-        print("\nTip: Benchmark any ad-hoc model with `decision:<model>` (default provider)")
-        print("     or `decision:<provider>:<model>`, e.g.:")
-        print("     llm-game-bench bench --agents decision:bifrost:gemini/gemini-decision-1 decision:openai:gpt-6-luna --seeds 1 --max-turns 10")
+
+    llm_presets = [
+        a for a in reg.list_agents(include_presets=True) if a.is_preset and a.kind == "llm"
+    ]
+    if llm_presets:
+        print("\nReasoning / Generative LLM Presets (models.toml + .env):")
+        for p in llm_presets:
+            print(f"  - {p.name:22s} {p.display_name} — {p.description}")
+
+    print("\nTip: Benchmark ad-hoc models with `<agent>:<provider>:<model>`, e.g.:")
+    print("     llm-game-bench bench --agents decision:bifrost:gemini/gemini-decision-1 llm:bifrost:openai/gpt-5.4-mini --seeds 1")
     return 0
 
 
-def _is_decision_agent(spec_name: str, reg: Registry) -> bool:
+def _agent_kind(spec_name: str, reg: Registry) -> str:
     try:
         spec = reg.get_agent_spec(spec_name)
     except KeyError:
-        return False
-    return spec.kind == "decision"
+        return ""
+    return spec.kind
 
 
 def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
@@ -58,29 +71,55 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
     if args.expectimax_depth is not None:
         agent_kwargs["expectimax-2048"] = {"depth": args.expectimax_depth}
 
-    base_decision_opts: dict[str, Any] = {
+    base_shared_opts: dict[str, Any] = {
         "action_space": args.action_space,
-        "on_invalid_exhausted": args.invalid_policy,
         "max_retries": args.max_retries,
         "prompt_variant": args.prompt_variant,
         "observation_mode": args.observation_mode,
         "image_detail": args.image_detail,
         "image_size": args.image_size,
     }
-    presets = load_decision_presets()
+    decision_presets = load_decision_presets()
+    llm_presets = load_llm_presets()
     for raw_spec in args.agents:
         base_name, parsed_kwargs = parse_agent_spec(raw_spec)
-        if _is_decision_agent(base_name, reg):
-            opts = dict(base_decision_opts)
+        kind = _agent_kind(base_name, reg)
+        if kind == "decision":
+            opts = dict(base_shared_opts)
+            opts["on_invalid_exhausted"] = args.invalid_policy
             if args.provider is not None and base_name == "decision":
                 opts["provider_name"] = args.provider
             if base_name == "decision":
                 prov = parsed_kwargs.get("provider_name") or args.provider or "bifrost"
                 mod = parsed_kwargs.get("model") or ""
                 if mod:
-                    supports = resolve_preset_supports_images(presets, prov, mod)
+                    supports = resolve_preset_supports_images(decision_presets, prov, mod)
                     if supports is not None:
                         opts["supports_images"] = supports
+            agent_kwargs[base_name] = opts
+        elif kind == "llm":
+            opts = dict(base_shared_opts)
+            opts["on_invalid_exhausted"] = (
+                "random_fallback" if args.invalid_policy == "random_fallback" else "forfeit"
+            )
+            if args.reasoning_effort != "default":
+                opts["reasoning_effort"] = args.reasoning_effort
+            if args.max_output_tokens is not None:
+                opts["max_output_tokens"] = args.max_output_tokens
+            if args.provider is not None and base_name == "llm":
+                opts["provider_name"] = args.provider
+            if base_name == "llm":
+                prov = parsed_kwargs.get("provider_name") or args.provider or "bifrost"
+                mod = parsed_kwargs.get("model") or ""
+                preset = resolve_llm_preset(llm_presets, prov, mod) if mod else None
+                if preset is not None:
+                    if preset.supports_images is not None:
+                        opts["supports_images"] = preset.supports_images
+                    if preset.supports_reasoning is not None:
+                        opts["supports_reasoning"] = preset.supports_reasoning
+                    if preset.reasoning_efforts:
+                        opts["allowed_reasoning_efforts"] = preset.reasoning_efforts
+                    opts["structured_output"] = preset.supports_structured_output
             agent_kwargs[base_name] = opts
 
     print(
@@ -92,7 +131,10 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
         max_tile = summary.game_metrics.get("max_tile", "-")
         label = f"{summary.agent} ({summary.model})" if summary.model else summary.agent
         tokens = summary.total_input_tokens + summary.total_output_tokens
+        rtok = summary.total_reasoning_tokens
         tok_part = f" | tok={tokens:,}" if tokens > 0 else ""
+        if rtok > 0:
+            tok_part += f" (rtok={rtok:,})"
         print(
             f"  [{label:30s} | seed={summary.seed}] "
             f"score={summary.final_score:6,} | max_tile={max_tile!s:4s} | "
@@ -128,6 +170,7 @@ def _cmd_gui(args: argparse.Namespace, reg: Registry) -> int:
         observation_mode=args.observation_mode,
         image_detail=args.image_detail,
         image_size=args.image_size,
+        reasoning_effort=None if args.reasoning_effort == "default" else args.reasoning_effort,
         runs_dir=args.output_dir,
         registry=reg,
     )
@@ -172,6 +215,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_IMAGE_SIZE,
         help=f"Square PNG size in pixels for vision modes (default: {DEFAULT_IMAGE_SIZE}).",
+    )
+    gui_p.add_argument(
+        "--reasoning-effort",
+        choices=["default", *SUPPORTED_REASONING_EFFORTS],
+        default="default",
+        help="Initial reasoning effort for LLM Agent (default: model default).",
     )
     gui_p.add_argument("--seed", type=int, default=42, help="Initial RNG seed (default: 42).")
     gui_p.add_argument("--output-dir", default="runs", help="Directory for JSONL logs.")
@@ -236,6 +285,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_IMAGE_SIZE,
         help=f"Square PNG size in pixels for vision modes (default: {DEFAULT_IMAGE_SIZE}).",
+    )
+    bench_p.add_argument(
+        "--reasoning-effort",
+        choices=["default", *SUPPORTED_REASONING_EFFORTS],
+        default="default",
+        help="Reasoning effort for `/v1/responses` LLM agents (default: model default).",
+    )
+    bench_p.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=None,
+        help="Optional max output tokens cap for `/v1/responses` LLM agents.",
     )
     bench_p.add_argument(
         "--max-retries",

@@ -16,3 +16,16 @@ model = "gemini-decision-1"
 display_name = "Decision (gemini-decision-1 direct)"
 description = "Google Gemini Decision 1 directly via GEMINI_API_KEY."
 supports_images = true
+
+# Optional `/v1/responses` generative & reasoning LLM presets.
+# Add entries under `[llm.<alias>]` for Bifrost, OpenAI, or Azure reasoning models:
+#
+# [llm.llm-example]
+# provider = "bifrost"
+# model = "openai/gpt-5.4-mini"
+# display_name = "LLM (gpt-5.4-mini via Bifrost)"
+# description = "Reasoning LLM routed through Bifrost /v1/responses."
+# supports_images = true
+# supports_reasoning = true
+# reasoning_efforts = ["none", "low", "medium", "high"]
+# supports_structured_output = true

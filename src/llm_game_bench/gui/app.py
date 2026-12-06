@@ -78,6 +78,9 @@ QComboBox QLineEdit {
     border: none;
     padding: 0px;
 }
+QComboBox QAbstractItemView::item:disabled {
+    color: #475569;
+}
 QPushButton {
     background-color: #1E293B;
     border: 1px solid #334155;
@@ -129,6 +132,7 @@ def launch_gui(
     observation_mode: str = "text",
     image_detail: str = "low",
     image_size: int = 256,
+    reasoning_effort: str | None = None,
     runs_dir: str | Path = "runs",
     registry: Registry | None = None,
 ) -> int:
@@ -145,6 +149,7 @@ def launch_gui(
         initial_observation_mode=observation_mode,
         initial_image_detail=image_detail,
         initial_image_size=image_size,
+        initial_reasoning_effort=reasoning_effort,
         runs_dir=runs_dir,
         registry=registry,
     )

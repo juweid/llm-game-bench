@@ -92,6 +92,7 @@ def apply_turn(
         latency_ms=round(latency_ms, 3),
         input_tokens=response.input_tokens,
         output_tokens=response.output_tokens,
+        reasoning_tokens=response.reasoning_tokens,
         invalid_attempts=response.invalid_attempts,
         used_fallback=response.used_fallback,
         forfeit=is_forfeit,
@@ -138,6 +139,7 @@ def build_run_summary(
         p95_latency_ms=round(compute_percentile(latencies, 95.0), 3),
         total_input_tokens=sum(t.input_tokens for t in turns),
         total_output_tokens=sum(t.output_tokens for t in turns),
+        total_reasoning_tokens=sum(t.reasoning_tokens for t in turns),
         agent_config=agent.get_config(),
         game_metrics=game.get_metrics(),
     )

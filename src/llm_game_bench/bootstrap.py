@@ -9,9 +9,10 @@ from llm_game_bench.agents import (
     Expectimax2048Agent,
     Heuristic2048Agent,
     HumanAgent,
+    LLMAgent,
     RandomAgent,
 )
-from llm_game_bench.agents.llm.config import load_decision_presets
+from llm_game_bench.agents.llm.config import load_decision_presets, load_llm_presets
 from llm_game_bench.agents.llm.prompts import PROMPT_VARIANTS_2048, PromptRegistry
 from llm_game_bench.agents.llm.renderers import RendererRegistry, render_2048_board_image
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
@@ -128,6 +129,50 @@ def build_default_registry() -> Registry:
                 compatible_games=None,
                 is_preset=True,
                 kind="decision",
+                description=preset.description,
+            )
+        )
+
+    reg.register_agent(
+        AgentSpec(
+            name="llm",
+            display_name="LLM Agent",
+            factory=partial(
+                LLMAgent,
+                prompt_registry=prompts,
+                renderer_registry=renderers,
+            ),
+            compatible_games=None,
+            kind="llm",
+            description=(
+                "Generative & reasoning LLM via `/v1/responses` across Bifrost, OpenAI, or Azure "
+                "(select provider/model/effort in GUI or via CLI `llm:<provider>:<model>`)."
+            ),
+        )
+    )
+
+    # ---- Named Generative/Reasoning LLM Presets (models.toml + .env) ----
+    for preset in load_llm_presets():
+        reg.register_agent(
+            AgentSpec(
+                name=preset.alias,
+                display_name=preset.display_name,
+                factory=partial(
+                    LLMAgent,
+                    provider_name=preset.provider,
+                    model=preset.model,
+                    prompt_registry=prompts,
+                    renderer_registry=renderers,
+                    supports_images=preset.supports_images,
+                    supports_reasoning=preset.supports_reasoning,
+                    allowed_reasoning_efforts=preset.reasoning_efforts,
+                    structured_output=preset.supports_structured_output,
+                    agent_name=preset.alias,
+                    display_name=preset.display_name,
+                ),
+                compatible_games=None,
+                is_preset=True,
+                kind="llm",
                 description=preset.description,
             )
         )

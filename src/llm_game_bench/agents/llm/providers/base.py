@@ -8,6 +8,17 @@ from pydantic import BaseModel, Field, JsonValue, model_validator
 
 MAX_DECISION_CHOICES = 255
 
+type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+SUPPORTED_REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+
 
 # ---- Multimodal Input Parts (shared across Decisions & future Responses APIs) ----
 
@@ -184,3 +195,41 @@ class DecisionProvider(Protocol):
     """Unified interface for calling a calibrated decision model."""
 
     def decide(self, request: DecisionRequest) -> DecisionResult: ...
+
+
+# ---- Generative & Reasoning LLM Contracts (`/v1/responses`) ----
+
+
+class LLMRequest(BaseModel):
+    """Normalized multimodal request sent to any generative/reasoning `LLMProvider`."""
+
+    model: str
+    input: DecisionInput
+    instructions: str | None = None
+    reasoning_effort: ReasoningEffort | None = None
+    reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
+    json_schema: dict[str, JsonValue] | None = None
+    json_schema_name: str = "game_action"
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+
+
+class LLMResult(BaseModel):
+    """Normalized response returned by any generative/reasoning `LLMProvider`."""
+
+    text: str = ""
+    reasoning_summary: str | None = None
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
+    latency_ms: float = 0.0
+    raw_output: str | None = None
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class LLMProvider(Protocol):
+    """Unified interface for calling a generative or reasoning LLM."""
+
+    def generate(self, request: LLMRequest) -> LLMResult: ...

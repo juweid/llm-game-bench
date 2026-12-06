@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtGui import QStandardItemModel
 from PySide6.QtWidgets import QApplication
 
-from llm_game_bench.agents.llm.config import DecisionModelPreset
+from llm_game_bench.agents.llm.config import DecisionModelPreset, LLMModelPreset
 from llm_game_bench.gui.app import DARK_STYLESHEET
 from llm_game_bench.gui.main_window import WorkbenchWindow
 
@@ -183,7 +183,7 @@ def test_switching_agents_does_not_resize_window(tmp_path: Path):
     app.processEvents()
     initial_size = win.size()
 
-    for agent_id in ("expectimax-2048", "decision", "human"):
+    for agent_id in ("expectimax-2048", "decision", "llm", "human"):
         idx = win.agent_combo.findData(agent_id)
         assert idx >= 0
         win.agent_combo.setCurrentIndex(idx)
@@ -199,4 +199,60 @@ def test_switching_agents_does_not_resize_window(tmp_path: Path):
         app.processEvents()
         assert win.size() == initial_size
 
+    win.close()
+
+
+def test_gui_llm_agent_controls_and_reasoning_gating(tmp_path: Path):
+    app = QApplication.instance() or QApplication([])
+    llm_presets = [
+        LLMModelPreset(
+            alias="llm-reasoner",
+            display_name="LLM (Reasoner)",
+            provider="bifrost",
+            model="acme/reasoner-1",
+            supports_images=True,
+            supports_reasoning=True,
+            reasoning_efforts=("none", "low", "medium"),
+        ),
+        LLMModelPreset(
+            alias="llm-plain",
+            display_name="LLM (Plain)",
+            provider="bifrost",
+            model="acme/plain-1",
+            supports_images=False,
+            supports_reasoning=False,
+        ),
+    ]
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="llm",
+        initial_provider="bifrost",
+        initial_model="acme/reasoner-1",
+        initial_reasoning_effort="low",
+        initial_observation_mode="image",
+        runs_dir=tmp_path,
+        llm_presets=llm_presets,
+    )
+    assert win.agent_combo.currentData() == "llm"
+    assert not win.reasoning_effort_combo.isHidden()
+    assert win.reasoning_effort_combo.isEnabled()
+    assert win.reasoning_effort_combo.currentData() == "low"
+    assert win._agent is not None
+    assert getattr(win._agent, "reasoning_effort", None) == "low"
+
+    # Disallowed efforts (e.g. high, max) are omitted from the dropdown completely
+    assert win.reasoning_effort_combo.findData("low") >= 0
+    assert win.reasoning_effort_combo.findData("high") == -1
+    assert win.reasoning_effort_combo.findData("max") == -1
+
+    # Switching to non-reasoning text-only LLM disables Effort and snaps Obs back to text
+    plain_idx = win.model_combo.findData("acme/plain-1")
+    assert plain_idx >= 0
+    win.model_combo.setCurrentIndex(plain_idx)
+    app.processEvents()
+
+    assert not win.reasoning_effort_combo.isEnabled()
+    assert win.reasoning_effort_combo.currentData() is None
+    assert win.obs_mode_combo.currentData() == "text"
+    assert getattr(win._agent, "reasoning_effort", None) is None
     win.close()
