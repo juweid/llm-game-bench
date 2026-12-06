@@ -886,6 +886,8 @@ class WorkbenchWindow(QMainWindow):
         self._seed = self.seed_spin.value()
 
         self._activate_game_ui(game_name)
+        if self.board_widget is not None:
+            self.board_widget.on_new_game()
         self._game = self._registry.create_game(game_name)
         state = self._game.reset(seed=self._seed)
 
@@ -1261,13 +1263,12 @@ class WorkbenchWindow(QMainWindow):
             self.step_once()
             event.accept()
             return
-        action = (
-            self.board_widget.action_for_key(key)
-            if self.board_widget is not None
-            else None
-        )
-        if action is not None and self._agent and self._agent.is_human:
-            self._handle_human_move(action)
+        if (
+            self._agent
+            and self._agent.is_human
+            and self.board_widget is not None
+            and self.board_widget.handle_key_press(key)
+        ):
             event.accept()
             return
         super().keyPressEvent(event)

@@ -47,10 +47,21 @@ class GameBoardWidget(QWidget):
         """Notify the board whether interactive human input is currently active."""
         self._human_mode = is_human
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        action = self.action_for_key(event.key())
+    def on_new_game(self) -> None:
+        """Optional hook called whenever a fresh match starts on this widget."""
+
+    def handle_key_press(self, key: int) -> bool:
+        """Handle a Qt key code in human mode; return True if consumed."""
+        if not self._human_mode:
+            return False
+        action = self.action_for_key(key)
         if action is not None:
             self.move_requested.emit(action)
+            return True
+        return False
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self.handle_key_press(event.key()):
             event.accept()
             return
         super().keyPressEvent(event)

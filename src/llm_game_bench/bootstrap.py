@@ -11,12 +11,21 @@ from llm_game_bench.agents import (
     HumanAgent,
     LLMAgent,
     RandomAgent,
+    SafeBFSSnakeAgent,
 )
 from llm_game_bench.agents.llm.config import load_decision_presets, load_llm_presets
-from llm_game_bench.agents.llm.prompts import PROMPT_VARIANTS_2048, PromptRegistry
-from llm_game_bench.agents.llm.renderers import RendererRegistry, render_2048_board_image
+from llm_game_bench.agents.llm.prompts import (
+    PROMPT_VARIANTS_2048,
+    PROMPT_VARIANTS_SNAKE,
+    PromptRegistry,
+)
+from llm_game_bench.agents.llm.renderers import (
+    RendererRegistry,
+    render_2048_board_image,
+    render_snake_board_image,
+)
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
-from llm_game_bench.games import Game2048
+from llm_game_bench.games import Game2048, GameSnake
 
 
 def build_default_prompt_registry() -> PromptRegistry:
@@ -24,6 +33,8 @@ def build_default_prompt_registry() -> PromptRegistry:
     prompts = PromptRegistry()
     for variant, spec in PROMPT_VARIANTS_2048.items():
         prompts.register(Game2048.name, spec, variant=variant)
+    for variant, spec in PROMPT_VARIANTS_SNAKE.items():
+        prompts.register(GameSnake.name, spec, variant=variant)
     return prompts
 
 
@@ -31,6 +42,7 @@ def build_default_renderer_registry() -> RendererRegistry:
     """Create a fresh RendererRegistry populated with built-in board image renderers."""
     renderers = RendererRegistry()
     renderers.register(Game2048.name, render_2048_board_image)
+    renderers.register(GameSnake.name, render_snake_board_image)
     return renderers
 
 
@@ -47,6 +59,14 @@ def build_default_registry() -> Registry:
             display_name=Game2048.display_name,
             factory=Game2048,
             description="Classic 4x4 sliding-tile puzzle with deterministic seeded spawns.",
+        )
+    )
+    reg.register_game(
+        GameSpec(
+            name=GameSnake.name,
+            display_name=GameSnake.display_name,
+            factory=GameSnake,
+            description="Classic 8x8 Snake with deterministic apple spawns and real-time human steering.",
         )
     )
 
@@ -90,6 +110,16 @@ def build_default_registry() -> Registry:
             compatible_games=(Game2048.name,),
             kind="classical",
             description="Depth-limited Expectimax search with probability pruning and transposition caching.",
+        )
+    )
+    reg.register_agent(
+        AgentSpec(
+            name="bfs-snake",
+            display_name="Safe BFS (Snake Solver)",
+            factory=SafeBFSSnakeAgent,
+            compatible_games=(GameSnake.name,),
+            kind="classical",
+            description="Shortest-path BFS to apple with tail-reachability safety check and open-area fallback.",
         )
     )
     reg.register_agent(
