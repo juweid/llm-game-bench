@@ -234,8 +234,6 @@ supports_images = false
     assert resolve_preset_supports_images(presets, "bifrost", "acme/vision-1") is True
     assert resolve_preset_supports_images(presets, "bifrost", "acme/text-only-1") is False
     assert resolve_preset_supports_images(presets, "bifrost", "acme/unknown") is None
-    # Built-in Gemini presets default to supports_images=True
-    assert (
-        resolve_preset_supports_images(presets, "bifrost", "gemini/gemini-decision-1")
-        is True
-    )
+    # No hardcoded built-in presets sneak in when using a custom models.toml
+    assert {p.alias for p in presets} >= {"vision-m", "text-m"}
+    assert "decision-gemini-direct" not in {p.alias for p in presets}

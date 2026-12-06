@@ -18,7 +18,7 @@ class AgentBenchmarkAggregate(BaseModel):
     avg_score: float
     best_score: int
     avg_turns: float
-    best_max_tile: int
+    best_max_tile: int = 0
     avg_latency_ms: float
     invalid_move_rate: float
     total_tokens: int
@@ -32,7 +32,11 @@ def aggregate_summaries(summaries: list[RunSummary]) -> list[AgentBenchmarkAggre
     results: list[AgentBenchmarkAggregate] = []
     for (agent, model), items in grouped.items():
         n = len(items)
-        max_tiles = [int(s.game_metrics.get("max_tile", 0)) for s in items]
+        max_tiles = [
+            int(s.game_metrics["max_tile"])
+            for s in items
+            if isinstance(s.game_metrics.get("max_tile"), (int, float))
+        ]
         total_turns = sum(s.total_turns for s in items)
         total_invalid = sum(s.invalid_move_attempts for s in items)
         total_attempts = total_turns + total_invalid
@@ -56,13 +60,14 @@ def aggregate_summaries(summaries: list[RunSummary]) -> list[AgentBenchmarkAggre
 
 
 def format_summary_table(aggregates: list[AgentBenchmarkAggregate]) -> str:
+    show_best_tile = any(a.best_max_tile > 0 for a in aggregates)
     headers = [
         "Agent",
         "Runs",
         "Win%",
         "Avg Score",
         "Best Score",
-        "Best Tile",
+        *(["Best Tile"] if show_best_tile else []),
         "Avg Turns",
         "Avg ms",
         "Invalid%",
@@ -78,7 +83,7 @@ def format_summary_table(aggregates: list[AgentBenchmarkAggregate]) -> str:
                 f"{a.win_rate * 100:.0f}%",
                 f"{a.avg_score:,.1f}",
                 f"{a.best_score:,}",
-                str(a.best_max_tile),
+                *([str(a.best_max_tile)] if show_best_tile else []),
                 f"{a.avg_turns:.1f}",
                 f"{a.avg_latency_ms:.2f}",
                 f"{a.invalid_move_rate * 100:.1f}%",

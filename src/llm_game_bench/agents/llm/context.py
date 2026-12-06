@@ -8,14 +8,18 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from llm_game_bench.agents.llm.decision_plan import (
+    DEFAULT_QUESTION_PLANNER,
+    DecisionQuestionPlanner,
+    DecodedDecision,
+)
 from llm_game_bench.agents.llm.prompts.base import (
     GamePromptSpec,
     PromptRegistry,
     default_prompt_spec,
 )
 from llm_game_bench.agents.llm.providers.base import (
-    ChoiceOption,
-    ChoiceQuestion,
+    DecisionAnswer,
     DecisionInput,
     DecisionQuestion,
     ImagePart,
@@ -40,11 +44,10 @@ IMAGE_OBSERVATION_MODES: frozenset[str] = frozenset({"image"})
 
 
 class TurnContext(BaseModel):
-    """Rendered multimodal input + decision questions for a single turn."""
+    """Rendered multimodal input + uniform list of decision questions for a single turn."""
 
     input: DecisionInput
     questions: list[DecisionQuestion] = Field(min_length=1)
-    primary_question_name: str = "next_move"
 
 
 class TurnLLMContext(BaseModel):
@@ -94,6 +97,23 @@ class ContextBuilder(ABC):
             else f"Respond with ONLY the chosen action name from: {candidates_str}."
         )
         return TurnLLMContext(instructions=fmt, input=turn.input)
+
+    def decode_decision_answers(
+        self,
+        game: Game,
+        answers: dict[str, DecisionAnswer],
+        *,
+        legal_actions: list[str],
+        candidate_actions: list[str],
+    ) -> DecodedDecision:
+        """Decode the returned `answers` dict into a `DecodedDecision`."""
+        return DEFAULT_QUESTION_PLANNER.decode_answers(
+            answers,
+            game,
+            default_prompt_spec(game),
+            legal_actions=legal_actions,
+            candidate_actions=candidate_actions,
+        )
 
     def record_turn(self, state: GameState, action: str | None) -> None:
         """Optional hook called after each turn so stateful builders can record history."""
@@ -162,6 +182,27 @@ class StatelessContext(ContextBuilder):
         self._cached_image = image_part
         return image_part
 
+    def _resolve_planner(self, spec: GamePromptSpec) -> DecisionQuestionPlanner:
+        return spec.question_planner or DEFAULT_QUESTION_PLANNER
+
+    def decode_decision_answers(
+        self,
+        game: Game,
+        answers: dict[str, DecisionAnswer],
+        *,
+        legal_actions: list[str],
+        candidate_actions: list[str],
+    ) -> DecodedDecision:
+        spec = self._resolve_prompt_spec(game)
+        planner = self._resolve_planner(spec)
+        return planner.decode_answers(
+            answers,
+            game,
+            spec,
+            legal_actions=legal_actions,
+            candidate_actions=candidate_actions,
+        )
+
     def build_decision_context(
         self,
         game: Game,
@@ -171,17 +212,12 @@ class StatelessContext(ContextBuilder):
         feedback: list[str] | None = None,
     ) -> TurnContext:
         spec = self._resolve_prompt_spec(game)
-
-        choices = [
-            ChoiceOption(value=act, description=spec.action_descriptions.get(act, ""))
-            for act in candidate_actions
-        ]
-        primary_question = ChoiceQuestion(
-            name=spec.action_question_name,
-            instructions=spec.action_instructions,
-            choices=choices,
+        planner = self._resolve_planner(spec)
+        questions = planner.build_questions(
+            game,
+            spec,
+            candidate_actions=candidate_actions,
         )
-        questions: list[DecisionQuestion] = [primary_question, *spec.extra_questions]
 
         if self.observation_mode in IMAGE_OBSERVATION_MODES:
             state = game.get_state()
@@ -201,7 +237,6 @@ class StatelessContext(ContextBuilder):
             return TurnContext(
                 input=[TextPart(text="\n".join(text_parts)), image_part],
                 questions=questions,
-                primary_question_name=spec.action_question_name,
             )
 
         parts = [
@@ -222,7 +257,6 @@ class StatelessContext(ContextBuilder):
         return TurnContext(
             input="\n".join(parts),
             questions=questions,
-            primary_question_name=spec.action_question_name,
         )
 
     def build_llm_context(

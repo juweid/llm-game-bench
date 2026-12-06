@@ -59,7 +59,7 @@ def build_default_registry() -> Registry:
             compatible_games=None,
             is_human=True,
             kind="human",
-            description="Play interactively using Arrow keys or WASD.",
+            description="Play interactively using the active game's keyboard or mouse controls.",
         )
     )
     reg.register_agent(
@@ -110,7 +110,7 @@ def build_default_registry() -> Registry:
         )
     )
 
-    # ---- Named Decision Model Presets (built-ins + models.toml + .env) ----
+    # ---- Named Decision Model Presets (models.toml + .env) ----
     for preset in load_decision_presets():
         reg.register_agent(
             AgentSpec(

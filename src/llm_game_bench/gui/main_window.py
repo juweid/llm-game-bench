@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -45,8 +46,13 @@ from llm_game_bench.agents.llm.config import (
     resolve_preset_supports_images,
 )
 from llm_game_bench.agents.llm.context import IMAGE_OBSERVATION_MODES
+from llm_game_bench.agents.llm.prompts import PromptRegistry
 from llm_game_bench.agents.llm.providers import SUPPORTED_REASONING_EFFORTS
-from llm_game_bench.agents.llm.renderers import DEFAULT_IMAGE_DETAIL, DEFAULT_IMAGE_SIZE
+from llm_game_bench.agents.llm.renderers import (
+    DEFAULT_IMAGE_DETAIL,
+    DEFAULT_IMAGE_SIZE,
+    RendererRegistry,
+)
 
 from llm_game_bench.benchmark.logger import JSONLRunLogger
 from llm_game_bench.bootstrap import (
@@ -59,7 +65,13 @@ from llm_game_bench.core.game import Game
 from llm_game_bench.core.registry import Registry
 from llm_game_bench.core.runner import apply_turn, build_run_summary, make_run_id
 from llm_game_bench.core.types import AgentResponse, TurnRecord, utc_now_iso
-from llm_game_bench.gui.widgets.board_2048 import KEY_TO_ACTION, Board2048Widget
+from llm_game_bench.gui.widgets import (
+    DEFAULT_GAME_UI_SPEC,
+    BoardWidgetRegistry,
+    GameBoardWidget,
+    GameUISpec,
+    build_default_ui_registry,
+)
 from llm_game_bench.gui.worker import AgentMoveWorker
 
 
@@ -73,7 +85,7 @@ def _configure_sidebar_combo(combo: QComboBox) -> QComboBox:
     return combo
 
 
-def _make_metric_card(title: str, initial: str = "0") -> tuple[QFrame, QLabel]:
+def _make_metric_card(title: str, initial: str = "0") -> tuple[QFrame, QLabel, QLabel]:
     card = QFrame()
     card.setObjectName("MetricCard")
     layout = QVBoxLayout(card)
@@ -86,7 +98,7 @@ def _make_metric_card(title: str, initial: str = "0") -> tuple[QFrame, QLabel]:
     lbl_value.setObjectName("MetricValue")
     layout.addWidget(lbl_title)
     layout.addWidget(lbl_value)
-    return card, lbl_value
+    return card, lbl_title, lbl_value
 
 
 class WorkbenchWindow(QMainWindow):
@@ -107,6 +119,9 @@ class WorkbenchWindow(QMainWindow):
         initial_reasoning_effort: str | None = None,
         runs_dir: str | Path = "runs",
         registry: Registry | None = None,
+        ui_registry: BoardWidgetRegistry | None = None,
+        prompt_registry: PromptRegistry | None = None,
+        renderer_registry: RendererRegistry | None = None,
         decision_presets: list[DecisionModelPreset] | None = None,
         llm_presets: list[LLMModelPreset] | None = None,
         providers: list[ProviderDefinition] | None = None,
@@ -155,8 +170,12 @@ class WorkbenchWindow(QMainWindow):
         self._providers: list[ProviderDefinition] = (
             list(providers) if providers is not None else load_providers()
         )
-        self._prompt_registry = build_default_prompt_registry()
-        self._renderer_registry = build_default_renderer_registry()
+        self._prompt_registry = prompt_registry or build_default_prompt_registry()
+        self._renderer_registry = renderer_registry or build_default_renderer_registry()
+        self._ui_registry = ui_registry or build_default_ui_registry()
+        self._ui_spec: GameUISpec = DEFAULT_GAME_UI_SPEC
+        self._board_widgets: dict[str, GameBoardWidget] = {}
+        self.board_widget: GameBoardWidget | None = None
         self._image_size: int = max(96, int(initial_image_size))
         self._build_ui()
         self._populate_selectors(
@@ -186,7 +205,7 @@ class WorkbenchWindow(QMainWindow):
         left_col.setSpacing(12)
 
         header_row = QHBoxLayout()
-        self.title_label = QLabel("2048")
+        self.title_label = QLabel("llm-game-bench")
         self.title_label.setObjectName("GameTitle")
         self.title_label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
@@ -199,25 +218,27 @@ class WorkbenchWindow(QMainWindow):
 
         metrics_row = QHBoxLayout()
         metrics_row.setSpacing(10)
-        c_score, self.score_val = _make_metric_card("Score", "0")
-        c_tile, self.max_tile_val = _make_metric_card("Max Tile", "0")
-        c_turn, self.turn_val = _make_metric_card("Turns", "0")
-        c_lat, self.latency_val = _make_metric_card("Avg Latency", "0.0 ms")
-        for card in (c_score, c_tile, c_turn, c_lat):
+        c_score, _, self.score_val = _make_metric_card("Score", "0")
+        c_highlight, self.highlight_title, self.highlight_val = _make_metric_card("Legal Moves", "0")
+        c_turn, _, self.turn_val = _make_metric_card("Turns", "0")
+        c_lat, _, self.latency_val = _make_metric_card("Avg Latency", "0.0 ms")
+        for card in (c_score, c_highlight, c_turn, c_lat):
             metrics_row.addWidget(card)
         left_col.addLayout(metrics_row)
 
-        self.board_widget = Board2048Widget()
-        self.board_widget.move_requested.connect(self._handle_human_move)
-        left_col.addWidget(self.board_widget, stretch=1)
-
-        hint = QLabel(
-            "Arrows / WASD: Move  •  Space: Play/Pause  •  N: Step  •  R: New Game"
+        self._board_stack = QStackedWidget()
+        self._board_stack.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
-        hint.setObjectName("HintLabel")
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        left_col.addWidget(hint)
+        left_col.addWidget(self._board_stack, stretch=1)
+
+        self.hint_label = QLabel(
+            "Space: Play/Pause  •  N: Step  •  R: New Game"
+        )
+        self.hint_label.setObjectName("HintLabel")
+        self.hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        left_col.addWidget(self.hint_label)
 
         main_layout.addLayout(left_col, stretch=3)
 
@@ -273,7 +294,7 @@ class WorkbenchWindow(QMainWindow):
         self.action_space_combo = _configure_sidebar_combo(QComboBox())
         self.action_space_combo.setMinimumContentsLength(9)
         self.action_space_combo.addItem("Legal Only", userData="legal")
-        self.action_space_combo.addItem("All 4 Moves", userData="all")
+        self.action_space_combo.addItem("All Moves", userData="all")
         self.action_space_combo.currentIndexChanged.connect(self._on_decision_config_changed)
 
         self.invalid_policy_label = QLabel("Invalid:")
@@ -545,11 +566,55 @@ class WorkbenchWindow(QMainWindow):
                 self.prompt_variant_combo.setCurrentIndex(idx)
         self.prompt_variant_combo.blockSignals(False)
 
+    def _current_game_name(self) -> str:
+        data = self.game_combo.currentData()
+        if isinstance(data, str) and data:
+            return data
+        games = self._registry.list_games()
+        return games[0].name if games else "2048"
+
+    def _activate_game_ui(self, game_name: str) -> GameBoardWidget:
+        spec = self._ui_registry.get(game_name)
+        self._ui_spec = spec
+
+        widget = self._board_widgets.get(game_name)
+        if widget is None:
+            widget = spec.widget_factory()
+            widget.move_requested.connect(self._handle_human_move)
+            self._board_widgets[game_name] = widget
+            self._board_stack.addWidget(widget)
+
+        self._board_stack.setCurrentWidget(widget)
+        self.board_widget = widget
+
+        if spec.highlight_metric is not None:
+            self.highlight_title.setText(spec.highlight_metric[1].upper())
+        else:
+            self.highlight_title.setText("LEGAL MOVES")
+
+        self.hint_label.setText(
+            f"{spec.controls_hint}  •  Space: Play/Pause  •  N: Step  •  R: New Game"
+        )
+        return widget
+
+    def _format_highlight_metric(self, state, *, metrics: dict | None = None) -> str:
+        if self._ui_spec.highlight_metric is None:
+            return str(len(state.legal_actions))
+        key, _label = self._ui_spec.highlight_metric
+        source = metrics if metrics is not None else (
+            self._game.get_metrics() if self._game is not None else {}
+        )
+        if key in source:
+            return str(source[key])
+        if state.metadata and key in state.metadata:
+            return str(state.metadata[key])
+        return "—"
+
     def _sync_observation_capabilities(self, *, agent_name: str | None = None) -> None:
         """Enable/disable image, invalid-policy, and reasoning controls per active model."""
         active_agent = agent_name or self.agent_combo.currentData() or "decision"
         is_llm = active_agent == "llm"
-        game_name = self.game_combo.currentData() or "2048"
+        game_name = self._current_game_name()
         default_prov = default_llm_provider() if is_llm else default_decision_provider()
         provider_name = self.provider_combo.currentData() or default_prov
         selected_model = str(self.model_combo.currentData() or "").strip()
@@ -753,7 +818,7 @@ class WorkbenchWindow(QMainWindow):
     # ------------------------------------------------------------------ Match lifecycle
 
     def _on_game_changed(self) -> None:
-        game_name = self.game_combo.currentData() or "2048"
+        game_name = self._current_game_name()
         self._populate_prompt_variants_for_game(game_name)
         self._refresh_agents_for_game()
         self._sync_observation_capabilities()
@@ -816,10 +881,11 @@ class WorkbenchWindow(QMainWindow):
         self._generation_id += 1
         self._move_in_flight = False
 
-        game_name = self.game_combo.currentData() or "2048"
+        game_name = self._current_game_name()
         agent_name = self.agent_combo.currentData() or "human"
         self._seed = self.seed_spin.value()
 
+        self._activate_game_ui(game_name)
         self._game = self._registry.create_game(game_name)
         state = self._game.reset(seed=self._seed)
 
@@ -925,6 +991,8 @@ class WorkbenchWindow(QMainWindow):
             self.tel_invalid.setText("0")
             self.tel_run_dir.setText("—")
             self._set_status("No LLM Model Configured")
+            if self.board_widget is not None:
+                self.board_widget.set_human_mode(False)
             self._update_display(state)
             return
 
@@ -970,17 +1038,23 @@ class WorkbenchWindow(QMainWindow):
         self.tel_last_move.setText("—")
         self.tel_tokens.setText("0 in / 0 out")
         self.tel_invalid.setText("0")
-        self._set_status("Your Turn (Arrows / WASD)" if is_human else "Paused (Press Play or Step)")
+        self._set_status(
+            self._ui_spec.human_turn_status if is_human else "Paused (Press Play or Step)"
+        )
+        if self.board_widget is not None:
+            self.board_widget.set_human_mode(is_human)
         self._update_display(state)
-        self.board_widget.setFocus()
+        if self.board_widget is not None:
+            self.board_widget.setFocus()
 
     def _set_status(self, text: str) -> None:
         self.status_badge.setText(text)
 
     def _update_display(self, state) -> None:
-        self.board_widget.set_state(state)
+        if self.board_widget is not None:
+            self.board_widget.set_state(state)
         self.score_val.setText(f"{state.score:,}")
-        self.max_tile_val.setText(str(state.metadata.get("max_tile", 0)))
+        self.highlight_val.setText(self._format_highlight_metric(state))
         self.turn_val.setText(str(state.turn))
         if self._turns:
             avg_ms = sum(t.latency_ms for t in self._turns) / len(self._turns)
@@ -1017,12 +1091,20 @@ class WorkbenchWindow(QMainWindow):
         if self._logger is not None:
             self._logger.finish_run(summary)
 
-        max_tile = summary.game_metrics.get("max_tile", 0)
-        status = "2048 Reached — Done" if summary.won else ("Forfeited" if forfeited else "Game Over")
+        status = (
+            f"{self._ui_spec.win_status} — Done"
+            if summary.won
+            else ("Forfeited" if forfeited else "Game Over")
+        )
         self._set_status(status)
+        extra_metric = ""
+        if self._ui_spec.highlight_metric is not None:
+            key, label = self._ui_spec.highlight_metric
+            if key in summary.game_metrics:
+                extra_metric = f" | {label}: {summary.game_metrics[key]}"
         self.log_view.appendPlainText(
-            f"=== {status} | Final Score: {summary.final_score:,} | "
-            f"Max Tile: {max_tile} | Turns: {summary.total_turns} | "
+            f"=== {status} | Final Score: {summary.final_score:,}"
+            f"{extra_metric} | Turns: {summary.total_turns} | "
             f"Avg: {summary.avg_latency_ms:.2f} ms ==="
         )
 
@@ -1047,9 +1129,15 @@ class WorkbenchWindow(QMainWindow):
 
         self.tel_last_move.setText(f"{record.action} ({record.latency_ms:.1f} ms)")
         reason_part = f" | {record.reasoning}" if record.reasoning else ""
+        highlight_part = ""
+        if self._ui_spec.highlight_metric is not None:
+            key, _label = self._ui_spec.highlight_metric
+            val = record.game_metrics.get(key, after_state.metadata.get(key))
+            if val is not None:
+                highlight_part = f" {key}={val:<4}"
         self.log_view.appendPlainText(
             f"#{record.turn:04d} {record.action or '':5s} +{int(record.reward):<4d} "
-            f"score={record.score:<6d} tile={after_state.metadata.get('max_tile', 0):<4d} "
+            f"score={record.score:<6d}{highlight_part} "
             f"{record.latency_ms:5.1f}ms{reason_part}"
         )
 
@@ -1057,7 +1145,7 @@ class WorkbenchWindow(QMainWindow):
         if record.is_over:
             self._finalize_run(forfeited=False)
         elif after_state.won:
-            self._set_status("2048 Reached! Continuing...")
+            self._set_status(f"{self._ui_spec.win_status} Continuing...")
 
     # ------------------------------------------------------------------ Human & AI control
 
@@ -1071,7 +1159,7 @@ class WorkbenchWindow(QMainWindow):
             return
         latency_ms = (time.perf_counter() - self._human_turn_start) * 1000.0
         self._human_turn_start = time.perf_counter()
-        self._set_status("Your Turn (Arrows / WASD)")
+        self._set_status(self._ui_spec.human_turn_status)
         self._apply_agent_response(AgentResponse(action=action, latency_ms=round(latency_ms, 3)))
 
     def toggle_play_pause(self) -> None:
@@ -1173,7 +1261,11 @@ class WorkbenchWindow(QMainWindow):
             self.step_once()
             event.accept()
             return
-        action = KEY_TO_ACTION.get(key)
+        action = (
+            self.board_widget.action_for_key(key)
+            if self.board_widget is not None
+            else None
+        )
         if action is not None and self._agent and self._agent.is_human:
             self._handle_human_move(action)
             event.accept()

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeyEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from llm_game_bench.core.types import GameState
 from llm_game_bench.games.game_2048.engine import Board
+from llm_game_bench.gui.widgets.base import GameBoardWidget, GameUISpec
 
 # Palette: tile value -> (background_hex, text_hex)
 TILE_COLORS: dict[int, tuple[str, str]] = {
@@ -39,10 +40,8 @@ KEY_TO_ACTION: dict[int, str] = {
 }
 
 
-class Board2048Widget(QWidget):
+class Board2048Widget(GameBoardWidget):
     """High-DPI QPainter 2048 board with spawn/merge highlights and keyboard capture."""
-
-    move_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -55,13 +54,8 @@ class Board2048Widget(QWidget):
         self._state = state
         self.update()
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        action = KEY_TO_ACTION.get(event.key())
-        if action is not None:
-            self.move_requested.emit(action)
-            event.accept()
-            return
-        super().keyPressEvent(event)
+    def action_for_key(self, key: int) -> str | None:
+        return KEY_TO_ACTION.get(key)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: ARG002
         painter = QPainter(self)
@@ -183,3 +177,12 @@ class Board2048Widget(QWidget):
             )
 
         painter.end()
+
+
+UI_SPEC_2048 = GameUISpec(
+    widget_factory=Board2048Widget,
+    controls_hint="Arrows / WASD: Move",
+    human_turn_status="Your Turn (Arrows / WASD)",
+    win_status="2048 Reached!",
+    highlight_metric=("max_tile", "Max Tile"),
+)

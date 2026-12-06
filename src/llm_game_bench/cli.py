@@ -38,7 +38,7 @@ def _cmd_list(reg: Registry) -> int:
 
     providers = load_providers()
     if providers:
-        print("\nConfigured Providers (built-ins + models.toml `[providers.*]`):")
+        print("\nConfigured Providers (models.toml `[providers.*]`):")
         for prov in providers:
             apis = [a for a in (prov.decision_api, prov.llm_api) if a]
             api_str = ", ".join(apis) if apis else "none"
@@ -48,7 +48,7 @@ def _cmd_list(reg: Registry) -> int:
         a for a in reg.list_agents(include_presets=True) if a.is_preset and a.kind == "decision"
     ]
     if decision_presets:
-        print("\nDecision Model Presets (built-ins + models.toml + .env):")
+        print("\nDecision Model Presets (models.toml + .env):")
         for p in decision_presets:
             print(f"  - {p.name:22s} {p.display_name} — {p.description}")
 
@@ -136,16 +136,21 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
     )
 
     def _on_done(summary):
-        max_tile = summary.game_metrics.get("max_tile", "-")
         label = f"{summary.agent} ({summary.model})" if summary.model else summary.agent
         tokens = summary.total_input_tokens + summary.total_output_tokens
         rtok = summary.total_reasoning_tokens
         tok_part = f" | tok={tokens:,}" if tokens > 0 else ""
         if rtok > 0:
             tok_part += f" (rtok={rtok:,})"
+        metric_part = ""
+        if "max_tile" in summary.game_metrics:
+            metric_part = f" | max_tile={summary.game_metrics['max_tile']!s:4s}"
+        elif summary.game_metrics:
+            first_key, first_val = next(iter(summary.game_metrics.items()))
+            metric_part = f" | {first_key}={first_val}"
         print(
             f"  [{label:30s} | seed={summary.seed}] "
-            f"score={summary.final_score:6,} | max_tile={max_tile!s:4s} | "
+            f"score={summary.final_score:6,}{metric_part} | "
             f"turns={summary.total_turns:4d} | avg={summary.avg_latency_ms:6.2f}ms{tok_part}"
         )
 

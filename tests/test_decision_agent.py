@@ -10,12 +10,14 @@ import pytest
 from llm_game_bench.agents.llm import (
     AzureDecisionProvider,
     ChoiceAnswer,
+    ChoiceFactor,
     ChoiceOption,
     ChoiceQuestion,
     ContextBuilder,
     DecisionAgent,
     DecisionRequest,
     DecisionResult,
+    FactoredChoicePlanner,
     GamePromptSpec,
     GeminiDecisionProvider,
     ImagePart,
@@ -27,6 +29,7 @@ from llm_game_bench.agents.llm import (
     ScoreAnswer,
     ScoreLevel,
     ScoreQuestion,
+    ScoredCandidatePlanner,
     StatelessContext,
     TextPart,
     build_decision_provider,
@@ -304,16 +307,16 @@ def test_retries_exhausted_policies():
     assert r_rand.invalid_attempts == 2
 
 
-def test_multi_question_extra_answers_logged_in_metadata():
+def test_multi_question_all_answers_logged_uniformly_in_metadata():
     game = Game2048()
     game.reset(seed=42)
 
-    spec_with_extras = GamePromptSpec(
+    spec_with_questions = GamePromptSpec(
         system_rules=PROMPT_SPEC_2048.system_rules,
         action_question_name="next_move",
         action_instructions=PROMPT_SPEC_2048.action_instructions,
         action_descriptions=PROMPT_SPEC_2048.action_descriptions,
-        extra_questions=[
+        questions=[
             PredicateQuestion(
                 name="is_danger",
                 instructions="Is the board close to deadlock?",
@@ -363,17 +366,256 @@ def test_multi_question_extra_answers_logged_in_metadata():
     agent = DecisionAgent(
         model="test-model",
         provider=provider,
-        prompt_override=spec_with_extras,
+        prompt_override=spec_with_questions,
         action_space="legal",
     )
     resp = agent.select_action(game)
 
     assert resp.action == "LEFT"
     assert len(provider.requests[0].questions) == 3
-    extras = resp.metadata["extra_answers"]
-    assert isinstance(extras, dict)
-    assert extras["is_danger"]["probability"] == 0.12
-    assert extras["board_health"]["score"] == 0.82
+    answers = resp.metadata["answers"]
+    assert isinstance(answers, dict)
+    assert set(answers.keys()) == {"next_move", "is_danger", "board_health"}
+    assert answers["next_move"]["choice"] == "LEFT"
+    assert answers["is_danger"]["probability"] == 0.12
+    assert answers["board_health"]["score"] == 0.82
+
+
+def test_factored_choice_planner_exceeds_255_and_supports_joint_prob_fallback():
+    """20x20 grid (400 actions > 255) works in 1 call via row+col ChoiceQuestions."""
+
+    class Grid20Game(Game[int]):
+        name = "grid-20"
+        display_name = "20x20 Grid"
+        action_space = tuple(f"R{r}_C{c}" for r in range(20) for c in range(20))
+
+        def __init__(self, legal: list[str] | None = None) -> None:
+            self._legal = legal if legal is not None else list(self.action_space)
+
+        def reset(self, seed: int | None = None) -> GameState[int]:
+            return self.get_state()
+
+        def get_state(self) -> GameState[int]:
+            return GameState(
+                game=self.name,
+                board=0,
+                score=0,
+                turn=0,
+                is_over=False,
+                legal_actions=list(self._legal),
+            )
+
+        def legal_actions(self) -> list[str]:
+            return list(self._legal)
+
+        def step(self, action: str) -> StepResult[int]:
+            return StepResult(state=self.get_state(), reward=1.0, done=False)
+
+        def is_over(self) -> bool:
+            return False
+
+        def has_won(self) -> bool:
+            return False
+
+        def get_metrics(self) -> dict[str, MetricValue]:
+            return {}
+
+        def format_observation(self, mode: str = "text", *, include_legal_actions: bool = True) -> str:
+            return "20x20 grid"
+
+        def clone(self) -> Grid20Game:
+            return Grid20Game(list(self._legal))
+
+    planner = FactoredChoicePlanner(
+        factors=[
+            ChoiceFactor(
+                name="row",
+                instructions="Choose target row.",
+                extract=lambda a: a.split("_")[0],
+            ),
+            ChoiceFactor(
+                name="col",
+                instructions="Choose target column.",
+                extract=lambda a: a.split("_")[1],
+            ),
+        ],
+        combine=lambda vals: f"{vals['row']}_{vals['col']}",
+    )
+    spec = GamePromptSpec(
+        system_rules="Pick a grid coordinate.",
+        action_instructions="Choose row and column.",
+        question_planner=planner,
+    )
+
+    # 1. Full 400-action space -> 20 + 20 choices in a single request
+    game_full = Grid20Game()
+    provider_ok = FakeDecisionProvider(
+        [
+            DecisionResult(
+                answers={
+                    "row": ChoiceAnswer(
+                        name="row", choice="R12", confidence=0.8, probabilities={"R12": 0.8, "R3": 0.2}
+                    ),
+                    "col": ChoiceAnswer(
+                        name="col", choice="C7", confidence=0.9, probabilities={"C7": 0.9, "C1": 0.1}
+                    ),
+                },
+                model="test-model",
+                input_tokens=180,
+                latency_ms=55.0,
+            )
+        ]
+    )
+    agent = DecisionAgent(
+        model="test-model",
+        provider=provider_ok,
+        prompt_override=spec,
+        action_space="all",
+    )
+    resp = agent.select_action(game_full)
+    assert resp.action == "R12_C7"
+    assert len(provider_ok.requests) == 1
+    assert [q.name for q in provider_ok.requests[0].questions] == ["row", "col"]
+    assert all(isinstance(q, ChoiceQuestion) and len(q.choices) == 20 for q in provider_ok.requests[0].questions)
+    assert set(resp.metadata["answers"].keys()) == {"row", "col"}  # type: ignore[union-attr]
+
+    # 2. Marginal argmax collides on illegal R1_C1 -> joint prob_fallback selects best legal cell (R1_C2: 0.6*0.4=0.24 > R2_C1: 0.3*0.5=0.15)
+    game_sparse = Grid20Game(legal=["R1_C2", "R2_C1"])
+    collision_res = DecisionResult(
+        answers={
+            "row": ChoiceAnswer(
+                name="row", choice="R1", confidence=0.6, probabilities={"R1": 0.6, "R2": 0.3}
+            ),
+            "col": ChoiceAnswer(
+                name="col", choice="C1", confidence=0.5, probabilities={"C1": 0.5, "C2": 0.4}
+            ),
+        },
+        model="test-model",
+        input_tokens=150,
+        latency_ms=40.0,
+    )
+    fallback_agent = DecisionAgent(
+        model="test-model",
+        provider=FakeDecisionProvider([collision_res]),
+        prompt_override=spec,
+        action_space="all",
+        max_retries=0,
+        on_invalid_exhausted="prob_fallback",
+    )
+    resp_fb = fallback_agent.select_action(game_sparse)
+    assert resp_fb.action == "R1_C2"
+    assert resp_fb.used_fallback is True
+    assert resp_fb.forfeit is False
+
+    # 3. Single-row legal moves -> auto-resolves `row` without sending a 1-choice question
+    game_one_row = Grid20Game(legal=["R5_C2", "R5_C9"])
+    provider_one_row = FakeDecisionProvider(
+        [
+            DecisionResult(
+                answers={
+                    "col": ChoiceAnswer(
+                        name="col", choice="C9", confidence=0.75, probabilities={"C9": 0.75, "C2": 0.25}
+                    )
+                },
+                model="test-model",
+                input_tokens=120,
+                latency_ms=30.0,
+            )
+        ]
+    )
+    agent_one_row = DecisionAgent(
+        model="test-model",
+        provider=provider_one_row,
+        prompt_override=spec,
+        action_space="legal",
+    )
+    resp_one_row = agent_one_row.select_action(game_one_row)
+    assert resp_one_row.action == "R5_C9"
+    assert [q.name for q in provider_one_row.requests[0].questions] == ["col"]
+
+
+def test_scored_candidate_planner_predicate_and_score_modes():
+    game = Game2048()
+    game.load_board(
+        [
+            [2, 4, 8, 0],
+            [16, 32, 64, 0],
+            [128, 256, 512, 0],
+            [0, 0, 0, 0],
+        ]
+    )
+    assert set(game.legal_actions()) == {"DOWN", "RIGHT"}
+
+    pred_spec = GamePromptSpec(
+        system_rules=PROMPT_SPEC_2048.system_rules,
+        action_instructions=PROMPT_SPEC_2048.action_instructions,
+        action_descriptions=PROMPT_SPEC_2048.action_descriptions,
+        question_planner=ScoredCandidatePlanner(question_type="predicate"),
+    )
+    # In action_space='all', candidates = [UP, DOWN, LEFT, RIGHT]; UP scores highest (illegal), RIGHT is best legal!
+    pred_provider = FakeDecisionProvider(
+        [
+            DecisionResult(
+                answers={
+                    "eval_0": PredicateAnswer(name="eval_0", probability=0.91, confidence=0.91),
+                    "eval_1": PredicateAnswer(name="eval_1", probability=0.30, confidence=0.70),
+                    "eval_2": PredicateAnswer(name="eval_2", probability=0.10, confidence=0.90),
+                    "eval_3": PredicateAnswer(name="eval_3", probability=0.77, confidence=0.77),
+                },
+                model="test-model",
+                input_tokens=240,
+                latency_ms=60.0,
+            )
+        ]
+    )
+    agent = DecisionAgent(
+        model="test-model",
+        provider=pred_provider,
+        prompt_override=pred_spec,
+        action_space="all",
+        max_retries=0,
+        on_invalid_exhausted="prob_fallback",
+    )
+    resp = agent.select_action(game)
+    assert resp.action == "RIGHT"
+    assert resp.used_fallback is True
+    assert len(pred_provider.requests[0].questions) == 4
+    assert all(isinstance(q, PredicateQuestion) for q in pred_provider.requests[0].questions)
+    assert set(resp.metadata["answers"].keys()) == {"eval_0", "eval_1", "eval_2", "eval_3"}  # type: ignore[union-attr]
+
+    # ScoreQuestion mode in legal action_space picks highest ScoreAnswer
+    score_spec = GamePromptSpec(
+        system_rules=PROMPT_SPEC_2048.system_rules,
+        action_instructions=PROMPT_SPEC_2048.action_instructions,
+        question_planner=ScoredCandidatePlanner(
+            question_type="score",
+            levels=[ScoreLevel(label="bad"), ScoreLevel(label="good")],
+        ),
+    )
+    legal = game.legal_actions()
+    score_provider = FakeDecisionProvider(
+        [
+            DecisionResult(
+                answers={
+                    "eval_0": ScoreAnswer(name="eval_0", score=0.25, confidence=0.75),
+                    "eval_1": ScoreAnswer(name="eval_1", score=0.88, confidence=0.88),
+                },
+                model="test-model",
+                input_tokens=200,
+                latency_ms=50.0,
+            )
+        ]
+    )
+    score_agent = DecisionAgent(
+        model="test-model",
+        provider=score_provider,
+        prompt_override=score_spec,
+        action_space="legal",
+    )
+    resp_score = score_agent.select_action(game)
+    assert resp_score.action == legal[1]
+    assert resp_score.used_fallback is False
+    assert all(isinstance(q, ScoreQuestion) for q in score_provider.requests[0].questions)
 
 
 def test_multimodal_and_multi_question_provider_serialization():

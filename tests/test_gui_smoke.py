@@ -314,3 +314,114 @@ model = "openai/gpt-5.4-mini"
     ]
     assert llm_providers == ["openrouter"]
     win.close()
+
+
+def test_gui_switches_between_2048_and_generic_game_cleanly(tmp_path: Path):
+    """Any new game works immediately in the GUI via GenericBoardWidget & GameUISpec."""
+    from llm_game_bench.bootstrap import build_default_registry
+    from llm_game_bench.core.game import Game
+    from llm_game_bench.core.registry import GameSpec
+    from llm_game_bench.core.types import GameState, MetricValue, StepResult
+    from llm_game_bench.gui.widgets import Board2048Widget, GenericBoardWidget
+
+    class CounterGame(Game[list[list[str]]]):
+        name = "mini-counter"
+        display_name = "Mini Counter"
+        action_space = ("INC", "DOUBLE")
+
+        def __init__(self) -> None:
+            self._value = 1
+            self._turn = 0
+
+        def reset(self, seed: int | None = None) -> GameState[list[list[str]]]:
+            self._value = 1
+            self._turn = 0
+            return self.get_state()
+
+        def get_state(self) -> GameState[list[list[str]]]:
+            done = self._turn >= 3
+            return GameState(
+                game=self.name,
+                turn=self._turn,
+                score=self._value,
+                is_over=done,
+                won=self._value >= 4,
+                legal_actions=[] if done else list(self.action_space),
+                board=[[f"v={self._value}", f"t={self._turn}"]],
+                metadata={"value": self._value},
+            )
+
+        def legal_actions(self) -> list[str]:
+            return [] if self._turn >= 3 else list(self.action_space)
+
+        def step(self, action: str) -> StepResult[list[list[str]]]:
+            prev = self._value
+            self._value = self._value + 1 if action == "INC" else self._value * 2
+            self._turn += 1
+            state = self.get_state()
+            return StepResult(state=state, reward=float(self._value - prev), done=state.is_over)
+
+        def is_over(self) -> bool:
+            return self._turn >= 3
+
+        def has_won(self) -> bool:
+            return self._value >= 4
+
+        def get_metrics(self) -> dict[str, MetricValue]:
+            return {"value": self._value}
+
+        def format_observation(self, mode: str = "text", *, include_legal_actions: bool = True) -> str:
+            return f"value={self._value}"
+
+        def clone(self) -> CounterGame:
+            c = CounterGame()
+            c._value = self._value
+            c._turn = self._turn
+            return c
+
+    reg = build_default_registry()
+    reg.register_game(
+        GameSpec(
+            name=CounterGame.name,
+            display_name=CounterGame.display_name,
+            factory=CounterGame,
+            description="Minimal test game without custom widget.",
+        )
+    )
+
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="human",
+        initial_seed=42,
+        runs_dir=tmp_path,
+        registry=reg,
+    )
+    assert isinstance(win.board_widget, Board2048Widget)
+    assert win.highlight_title.text() == "MAX TILE"
+
+    # Switch to the new game -> swaps to GenericBoardWidget, hides 2048-only agents, updates metric card
+    counter_idx = win.game_combo.findData("mini-counter")
+    assert counter_idx >= 0
+    win.game_combo.setCurrentIndex(counter_idx)
+    app.processEvents()
+
+    assert isinstance(win.board_widget, GenericBoardWidget)
+    assert win.highlight_title.text() == "LEGAL MOVES"
+    assert win.highlight_val.text() == "2"
+    assert win.agent_combo.findData("expectimax-2048") == -1
+    assert win.agent_combo.findData("random") >= 0
+
+    # Play human moves through the generic widget's move_requested signal
+    win.board_widget.move_requested.emit("DOUBLE")
+    assert win._game is not None and win._game.get_state().score == 2
+    assert win.score_val.text() == "2"
+
+    # Switch back to 2048 -> restores Board2048Widget & 2048-specific agents
+    idx_2048 = win.game_combo.findData("2048")
+    win.game_combo.setCurrentIndex(idx_2048)
+    app.processEvents()
+    assert isinstance(win.board_widget, Board2048Widget)
+    assert win.highlight_title.text() == "MAX TILE"
+    assert win.agent_combo.findData("expectimax-2048") >= 0
+    win.close()

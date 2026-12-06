@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from llm_game_bench.core.registry import Registry
 from llm_game_bench.gui.main_window import WorkbenchWindow
+from llm_game_bench.gui.widgets import BoardWidgetRegistry
 
 DARK_STYLESHEET = """
 QMainWindow, QWidget {
@@ -135,6 +136,7 @@ def launch_gui(
     reasoning_effort: str | None = None,
     runs_dir: str | Path = "runs",
     registry: Registry | None = None,
+    ui_registry: BoardWidgetRegistry | None = None,
 ) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyleSheet(DARK_STYLESHEET)
@@ -152,6 +154,7 @@ def launch_gui(
         initial_reasoning_effort=reasoning_effort,
         runs_dir=runs_dir,
         registry=registry,
+        ui_registry=ui_registry,
     )
     window.show()
     return app.exec()

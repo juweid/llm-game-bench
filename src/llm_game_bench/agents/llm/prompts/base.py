@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from llm_game_bench.agents.llm.decision_plan import DecisionQuestionPlanner
 from llm_game_bench.agents.llm.providers.base import DecisionQuestion
 from llm_game_bench.core.game import Game
 
@@ -11,13 +12,16 @@ from llm_game_bench.core.game import Game
 class GamePromptSpec(BaseModel):
     """Declarative prompt & question configuration for a game (kept outside game engines)."""
 
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     system_rules: str
     visual_system_rules: str | None = None
     action_question_name: str = "next_move"
     action_instructions: str
     action_descriptions: dict[str, str] = Field(default_factory=dict)
     observation_header: str = "Current state:"
-    extra_questions: list[DecisionQuestion] = Field(default_factory=list)
+    questions: list[DecisionQuestion] = Field(default_factory=list)
+    question_planner: DecisionQuestionPlanner | None = None
 
 
 def default_prompt_spec(game: Game) -> GamePromptSpec:

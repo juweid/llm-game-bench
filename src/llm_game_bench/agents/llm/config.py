@@ -334,26 +334,6 @@ class DecisionModelPreset:
     supports_images: bool | None = None
 
 
-BUILTIN_DECISION_PRESETS: tuple[DecisionModelPreset, ...] = (
-    DecisionModelPreset(
-        alias="decision-gemini",
-        display_name="Decision (gemini-decision-1 via Bifrost)",
-        provider="bifrost",
-        model="gemini/gemini-decision-1",
-        description="Google Gemini Decision 1 via Bifrost /v1/decisions.",
-        supports_images=True,
-    ),
-    DecisionModelPreset(
-        alias="decision-gemini-direct",
-        display_name="Decision (gemini-decision-1 direct)",
-        provider="gemini",
-        model="gemini-decision-1",
-        description="Google Gemini Decision 1 directly via google-genai /v1beta/decisions.",
-        supports_images=True,
-    ),
-)
-
-
 def default_decision_provider(models_file: str | Path | None = None) -> str:
     """Return the default decision provider from `.env` or first enabled decision provider."""
     load_env_if_available()
@@ -426,23 +406,12 @@ def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
 
 
 def load_decision_presets(models_file: str | Path | None = None) -> list[DecisionModelPreset]:
-    """Build ordered decision model presets from built-ins, `models.toml`, and `.env`."""
+    """Build ordered decision model presets from `models.toml` and `.env`."""
     load_env_if_available()
-    presets_by_alias: dict[str, DecisionModelPreset] = {
-        p.alias: p for p in BUILTIN_DECISION_PRESETS
-    }
+    presets_by_alias: dict[str, DecisionModelPreset] = {}
 
     toml_path = _resolve_models_path(models_file)
     for preset in _load_toml_presets(toml_path):
-        existing = presets_by_alias.get(preset.alias)
-        if (
-            preset.supports_images is None
-            and existing is not None
-            and existing.provider == preset.provider
-            and existing.model == preset.model
-            and existing.supports_images is not None
-        ):
-            preset = replace(preset, supports_images=existing.supports_images)
         presets_by_alias[preset.alias] = preset
 
     raw = os.getenv("BIFROST_DECISION_MODELS", "").strip()

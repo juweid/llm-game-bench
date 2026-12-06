@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from llm_game_bench.agents.llm.decision_plan import SingleChoicePlanner
 from llm_game_bench.agents.llm.prompts.base import GamePromptSpec
 
 ACTION_DESCRIPTIONS_2048: dict[str, str] = {
@@ -44,6 +45,7 @@ PROMPT_SPEC_2048_MINIMAL = GamePromptSpec(
     action_instructions=ACTION_INSTRUCTIONS_2048,
     action_descriptions=ACTION_DESCRIPTIONS_2048,
     observation_header="Current board state:",
+    question_planner=SingleChoicePlanner(),
 )
 
 PROMPT_SPEC_2048_STRATEGY = PROMPT_SPEC_2048_MINIMAL.model_copy(

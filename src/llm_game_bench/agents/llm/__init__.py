@@ -1,7 +1,6 @@
 """LLM & Decision Model agents, context builders, prompts, and provider adapters."""
 
 from llm_game_bench.agents.llm.config import (
-    BUILTIN_DECISION_PRESETS,
     DECISION_API_KINDS,
     LLM_API_KINDS,
     DecisionAPIKind,
@@ -33,6 +32,16 @@ from llm_game_bench.agents.llm.context import (
     TurnLLMContext,
 )
 from llm_game_bench.agents.llm.decision_agent import DecisionAgent
+from llm_game_bench.agents.llm.decision_plan import (
+    DEFAULT_QUESTION_PLANNER,
+    ChoiceFactor,
+    DecisionQuestionPlanner,
+    DecodedDecision,
+    FactoredChoicePlanner,
+    ScoredCandidatePlanner,
+    SingleChoicePlanner,
+    serialize_decision_answers,
+)
 from llm_game_bench.agents.llm.llm_agent import LLMAgent
 from llm_game_bench.agents.llm.prompts import (
     GamePromptSpec,
@@ -82,15 +91,16 @@ from llm_game_bench.agents.llm.renderers import (
 
 __all__ = [
     "AzureDecisionProvider",
-    "BUILTIN_DECISION_PRESETS",
     "BoardImageRenderer",
     "ChoiceAnswer",
+    "ChoiceFactor",
     "ChoiceOption",
     "ChoiceQuestion",
     "ContextBuilder",
     "DECISION_API_KINDS",
     "DEFAULT_IMAGE_DETAIL",
     "DEFAULT_IMAGE_SIZE",
+    "DEFAULT_QUESTION_PLANNER",
     "DecisionAPIKind",
     "DecisionAgent",
     "DecisionAnswer",
@@ -98,8 +108,11 @@ __all__ = [
     "DecisionModelPreset",
     "DecisionProvider",
     "DecisionQuestion",
+    "DecisionQuestionPlanner",
     "DecisionRequest",
     "DecisionResult",
+    "DecodedDecision",
+    "FactoredChoicePlanner",
     "GamePromptSpec",
     "GeminiDecisionProvider",
     "IMAGE_OBSERVATION_MODES",
@@ -131,6 +144,8 @@ __all__ = [
     "ScoreAnswer",
     "ScoreLevel",
     "ScoreQuestion",
+    "ScoredCandidatePlanner",
+    "SingleChoicePlanner",
     "StatelessContext",
     "TextPart",
     "TurnContext",
@@ -150,4 +165,5 @@ __all__ = [
     "parse_agent_spec",
     "resolve_llm_preset",
     "resolve_preset_supports_images",
+    "serialize_decision_answers",
 ]
