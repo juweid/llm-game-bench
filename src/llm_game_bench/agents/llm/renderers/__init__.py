@@ -12,6 +12,10 @@ from llm_game_bench.agents.llm.renderers.game_2048 import (
     render_2048_board_image,
     render_2048_board_png,
 )
+from llm_game_bench.agents.llm.renderers.game_minesweeper import (
+    render_minesweeper_board_image,
+    render_minesweeper_board_png,
+)
 from llm_game_bench.agents.llm.renderers.game_snake import (
     render_snake_board_image,
     render_snake_board_png,
@@ -26,6 +30,8 @@ __all__ = [
     "SUPPORTED_IMAGE_DETAILS",
     "render_2048_board_image",
     "render_2048_board_png",
+    "render_minesweeper_board_image",
+    "render_minesweeper_board_png",
     "render_snake_board_image",
     "render_snake_board_png",
 ]

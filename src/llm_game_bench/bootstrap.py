@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import partial
 
 from llm_game_bench.agents import (
+    ConstraintMinesweeperAgent,
     DecisionAgent,
     Expectimax2048Agent,
     Heuristic2048Agent,
@@ -16,16 +17,18 @@ from llm_game_bench.agents import (
 from llm_game_bench.agents.llm.config import load_decision_presets, load_llm_presets
 from llm_game_bench.agents.llm.prompts import (
     PROMPT_VARIANTS_2048,
+    PROMPT_VARIANTS_MINESWEEPER,
     PROMPT_VARIANTS_SNAKE,
     PromptRegistry,
 )
 from llm_game_bench.agents.llm.renderers import (
     RendererRegistry,
     render_2048_board_image,
+    render_minesweeper_board_image,
     render_snake_board_image,
 )
 from llm_game_bench.core.registry import AgentSpec, GameSpec, Registry
-from llm_game_bench.games import Game2048, GameSnake
+from llm_game_bench.games import Game2048, GameMinesweeper, GameSnake
 
 
 def build_default_prompt_registry() -> PromptRegistry:
@@ -35,6 +38,8 @@ def build_default_prompt_registry() -> PromptRegistry:
         prompts.register(Game2048.name, spec, variant=variant)
     for variant, spec in PROMPT_VARIANTS_SNAKE.items():
         prompts.register(GameSnake.name, spec, variant=variant)
+    for variant, spec in PROMPT_VARIANTS_MINESWEEPER.items():
+        prompts.register(GameMinesweeper.name, spec, variant=variant)
     return prompts
 
 
@@ -43,6 +48,7 @@ def build_default_renderer_registry() -> RendererRegistry:
     renderers = RendererRegistry()
     renderers.register(Game2048.name, render_2048_board_image)
     renderers.register(GameSnake.name, render_snake_board_image)
+    renderers.register(GameMinesweeper.name, render_minesweeper_board_image)
     return renderers
 
 
@@ -67,6 +73,14 @@ def build_default_registry() -> Registry:
             display_name=GameSnake.display_name,
             factory=GameSnake,
             description="Classic 8x8 Snake with deterministic apple spawns and real-time human steering.",
+        )
+    )
+    reg.register_game(
+        GameSpec(
+            name=GameMinesweeper.name,
+            display_name=GameMinesweeper.display_name,
+            factory=GameMinesweeper,
+            description="Classic 9x9 Minesweeper (10 mines) with first-click safety and multi-planner support.",
         )
     )
 
@@ -120,6 +134,16 @@ def build_default_registry() -> Registry:
             compatible_games=(GameSnake.name,),
             kind="classical",
             description="Shortest-path BFS to apple with tail-reachability safety check and open-area fallback.",
+        )
+    )
+    reg.register_agent(
+        AgentSpec(
+            name="constraint-minesweeper",
+            display_name="Constraint Solver (Minesweeper)",
+            factory=ConstraintMinesweeperAgent,
+            compatible_games=(GameMinesweeper.name,),
+            kind="classical",
+            description="Coupled-subset logical deduction with exact component mine probability fallback.",
         )
     )
     reg.register_agent(

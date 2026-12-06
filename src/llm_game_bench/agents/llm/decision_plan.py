@@ -380,8 +380,9 @@ class FactoredChoicePlanner(DecisionQuestionPlanner):
 class ScoredCandidatePlanner(DecisionQuestionPlanner):
     """Evaluates each candidate action with its own Predicate or Score question.
 
-    Sends one `PredicateQuestion` or `ScoreQuestion` per candidate action in a
-    single Decisions API request and selects the highest-scoring action.
+    Sends one `PredicateQuestion` or `ScoreQuestion` per (optionally filtered)
+    candidate action in a single Decisions API request and selects the highest
+    (`pick="max"`) or lowest (`pick="min"`) scoring action.
     """
 
     def __init__(
@@ -395,30 +396,43 @@ class ScoredCandidatePlanner(DecisionQuestionPlanner):
         true_description: str = "Strong, advantageous move.",
         false_description: str = "Weak or risky move.",
         question_prefix: str = "eval_",
+        candidate_filter: Callable[[Game, list[str]], list[str]] | None = None,
+        pick: Literal["max", "min"] = "max",
     ) -> None:
         if question_type == "score" and len(levels) < 2:
             raise ValueError(
                 "ScoredCandidatePlanner with question_type='score' requires at least 2 ScoreLevels."
             )
+        if pick not in ("max", "min"):
+            raise ValueError(f"pick must be 'max' or 'min', got {pick!r}.")
         self.question_type: Literal["predicate", "score"] = question_type
         self.levels: tuple[ScoreLevel, ...] = tuple(levels)
         self.instructions_template = instructions_template
         self.true_description = true_description
         self.false_description = false_description
         self.question_prefix = question_prefix
+        self.candidate_filter = candidate_filter
+        self.pick: Literal["max", "min"] = pick
 
     def _question_name(self, index: int) -> str:
         return f"{self.question_prefix}{index}"
 
+    def _effective_candidates(self, game: Game, candidate_actions: list[str]) -> list[str]:
+        if self.candidate_filter is None:
+            return candidate_actions
+        filtered = self.candidate_filter(game, candidate_actions)
+        return filtered if filtered else candidate_actions
+
     def build_questions(
         self,
-        game: Game,  # noqa: ARG002
+        game: Game,
         spec: GamePromptSpec,
         *,
         candidate_actions: list[str],
     ) -> list[DecisionQuestion]:
+        active = self._effective_candidates(game, candidate_actions)
         questions: list[DecisionQuestion] = []
-        for idx, act in enumerate(candidate_actions):
+        for idx, act in enumerate(active):
             desc = spec.action_descriptions.get(act, "")
             desc_suffix = f" ({desc})" if desc else ""
             instructions = self.instructions_template.format(
@@ -455,19 +469,20 @@ class ScoredCandidatePlanner(DecisionQuestionPlanner):
         legal_actions: list[str],
         candidate_actions: list[str],
     ) -> DecodedDecision:
-        scores: dict[str, float] = {}
+        active = self._effective_candidates(game, candidate_actions)
+        raw_scores: dict[str, float] = {}
         confidences: dict[str, float] = {}
 
-        for idx, act in enumerate(candidate_actions):
+        for idx, act in enumerate(active):
             ans = answers.get(self._question_name(idx))
             if isinstance(ans, PredicateAnswer):
-                scores[act] = ans.probability
+                raw_scores[act] = ans.probability
                 confidences[act] = ans.confidence
             elif isinstance(ans, ScoreAnswer):
-                scores[act] = ans.score
+                raw_scores[act] = ans.score
                 confidences[act] = ans.confidence
 
-        if not scores:
+        if not raw_scores:
             return DecodedDecision(
                 refusal=True,
                 summary="All candidate scoring questions returned refusals",
@@ -477,15 +492,30 @@ class ScoredCandidatePlanner(DecisionQuestionPlanner):
                 ),
             )
 
-        best_raw = max(scores, key=lambda act: scores[act])
+        if self.pick == "min":
+            best_raw = min(raw_scores, key=lambda act: raw_scores[act])
+            # Higher action_score always means more preferred for prob_fallback
+            action_scores = {
+                act: (1.0 - val if 0.0 <= val <= 1.0 else -val)
+                for act, val in raw_scores.items()
+            }
+            ordered = sorted(raw_scores.items(), key=lambda kv: kv[1])[:6]
+            scores_str = " ".join(f"{k}:{v:.2f}" for k, v in ordered)
+            best_conf = confidences.get(best_raw, 0.0)
+            summary = f"min | conf={best_conf:.2f} | {scores_str}"
+        else:
+            best_raw = max(raw_scores, key=lambda act: raw_scores[act])
+            action_scores = dict(raw_scores)
+            best_conf = confidences.get(best_raw, 0.0)
+            summary = format_score_summary(best_conf, raw_scores)
+
         canonical = game.resolve_action(best_raw, legal_actions)
-        best_conf = confidences.get(best_raw, 0.0)
         return DecodedDecision(
             action=canonical,
             raw_action=best_raw,
             confidence=best_conf,
-            action_scores=scores,
-            summary=format_score_summary(best_conf, scores),
+            action_scores=action_scores,
+            summary=summary,
             refusal=False,
         )
 
