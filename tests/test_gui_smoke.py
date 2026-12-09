@@ -88,6 +88,8 @@ def test_decision_agent_controls_and_model_selection(tmp_path: Path):
     assert not win.action_space_combo.isHidden()
     assert not win.invalid_policy_combo.isHidden()
     assert not win.prompt_variant_combo.isHidden()
+    assert win.prompt_variant_combo.findData("default") == -1
+    assert win.prompt_variant_combo.currentData() == "minimal"
     assert win.prompt_variant_combo.findData("strategy") >= 0
     assert win.provider_combo.currentData() == "openai"
     assert win._agent is not None
@@ -240,7 +242,9 @@ def test_gui_llm_agent_controls_and_reasoning_gating(tmp_path: Path):
     assert win._agent is not None
     assert getattr(win._agent, "reasoning_effort", None) == "low"
 
-    # Disallowed efforts (e.g. high, max) are omitted from the dropdown completely
+    # Disallowed efforts (e.g. high, max) and ambiguous "Default" are omitted from the dropdown
+    assert win.reasoning_effort_combo.findText("Default") == -1
+    assert win.reasoning_effort_combo.findData(None) == -1
     assert win.reasoning_effort_combo.findData("low") >= 0
     assert win.reasoning_effort_combo.findData("high") == -1
     assert win.reasoning_effort_combo.findData("max") == -1
@@ -252,6 +256,7 @@ def test_gui_llm_agent_controls_and_reasoning_gating(tmp_path: Path):
     app.processEvents()
 
     assert not win.reasoning_effort_combo.isEnabled()
+    assert win.reasoning_effort_combo.currentText() == "Not Supported"
     assert win.reasoning_effort_combo.currentData() is None
     assert win.obs_mode_combo.currentData() == "text"
     assert getattr(win._agent, "reasoning_effort", None) is None
@@ -466,6 +471,65 @@ def test_gui_forfeit_closes_logger_and_play_starts_fresh_run(tmp_path: Path):
     assert win._logger is not None
     assert win.alert_banner.isHidden()
     assert win.step_btn.isEnabled()
+    win._stop_ai()
+    assert _wait_until(app, lambda: not win._move_in_flight, timeout_s=3.0)
+    win.close()
+
+
+def test_gui_move_delay_supports_up_to_5000ms_and_syncs_spinbox(tmp_path: Path):
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="random",
+        initial_seed=42,
+        runs_dir=tmp_path,
+    )
+    assert win.delay_slider.maximum() == 5000
+    assert win.delay_spin.maximum() == 5000
+    assert win.delay_slider.isEnabled()
+    assert win.delay_spin.isEnabled()
+
+    win.delay_slider.setValue(5000)
+    assert win.delay_spin.value() == 5000
+
+    win.delay_spin.setValue(3000)
+    assert win.delay_slider.value() == 3000
+
+    # Switching to human disables both delay controls
+    human_idx = win.agent_combo.findData("human")
+    assert human_idx >= 0
+    win.agent_combo.setCurrentIndex(human_idx)
+    assert not win.delay_slider.isEnabled()
+    assert not win.delay_spin.isEnabled()
+    win.close()
+
+
+def test_gui_clears_error_banner_on_play_and_step(tmp_path: Path):
+    app = QApplication.instance() or QApplication([])
+    win = WorkbenchWindow(
+        initial_game="2048",
+        initial_agent="random",
+        initial_seed=42,
+        runs_dir=tmp_path,
+    )
+
+    # Simulate an agent error banner, then click Step -> banner clears immediately
+    win._on_worker_failed(win._generation_id, "RateLimitError: 429")
+    assert not win.alert_banner.isHidden()
+    assert "429" in win.alert_banner.text()
+
+    win.step_once()
+    assert win.alert_banner.isHidden()
+    assert win.alert_banner.text() == ""
+    assert _wait_until(app, lambda: not win._move_in_flight, timeout_s=3.0)
+
+    # Simulate another agent error banner, then click Play -> banner clears immediately
+    win._on_worker_failed(win._generation_id, "RateLimitError: 429")
+    assert not win.alert_banner.isHidden()
+
+    win.toggle_play_pause()
+    assert win.alert_banner.isHidden()
+    assert win.alert_banner.text() == ""
     win._stop_ai()
     assert _wait_until(app, lambda: not win._move_in_flight, timeout_s=3.0)
     win.close()

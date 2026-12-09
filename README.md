@@ -96,7 +96,7 @@ Every option below is available in both the GUI **Match Setup** sidebar and the 
 1. Copy `.env.example` to `.env` (gitignored) and add your API keys / gateway URLs.
 2. Copy `models.example.toml` to `models.toml` (gitignored) to configure:
    - **`[providers.<name>]`**: Define any provider endpoint (gateways, regional Azure endpoints, OpenRouter, etc.) mapped to a protocol adapter:
-     - `decision_api`: `"openai-decisions"` | `"azure-decisions"` | `"gemini-decisions"`
+     - `decision_api`: `"openai-decisions"` | `"azure-decisions"` | `"gemini-decisions"` | `"openrouter-decisions"`
      - `llm_api`: `"openai-responses"`
    - **`[decision.<alias>]`**: Decision Model presets with `supports_images = true | false`.
    - **`[llm.<alias>]`**: Generative/Reasoning LLM presets with `supports_images`, `supports_reasoning`, `reasoning_efforts`, and `supports_structured_output`.

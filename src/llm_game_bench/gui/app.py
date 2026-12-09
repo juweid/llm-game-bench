@@ -162,7 +162,7 @@ def launch_gui(
     seed: int = 42,
     provider: str | None = None,
     model: str | None = None,
-    prompt_variant: str = "default",
+    prompt_variant: str = "minimal",
     observation_mode: str = "text",
     image_detail: str = "low",
     image_size: int = 288,

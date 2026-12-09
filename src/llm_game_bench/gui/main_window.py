@@ -112,7 +112,7 @@ class WorkbenchWindow(QMainWindow):
         initial_seed: int = 42,
         initial_provider: str | None = None,
         initial_model: str | None = None,
-        initial_prompt_variant: str = "default",
+        initial_prompt_variant: str = "minimal",
         initial_observation_mode: str = "text",
         initial_image_detail: str = DEFAULT_IMAGE_DETAIL,
         initial_image_size: int = DEFAULT_IMAGE_SIZE,
@@ -362,7 +362,6 @@ class WorkbenchWindow(QMainWindow):
 
         self.reasoning_effort_label = QLabel("Effort:")
         self.reasoning_effort_combo = _configure_sidebar_combo(QComboBox())
-        self.reasoning_effort_combo.addItem("Default", userData=None)
         effort_labels = {
             "none": "None",
             "minimal": "Minimal",
@@ -419,16 +418,26 @@ class WorkbenchWindow(QMainWindow):
         play_layout.addLayout(btn_row)
 
         speed_row = QHBoxLayout()
-        self.delay_label = QLabel("Move Delay: 120 ms")
+        self.delay_label = QLabel("Move Delay:")
         self.delay_slider = QSlider(Qt.Orientation.Horizontal)
-        self.delay_slider.setRange(0, 1000)
-        self.delay_slider.setSingleStep(20)
+        self.delay_slider.setRange(0, 5000)
+        self.delay_slider.setSingleStep(50)
+        self.delay_slider.setPageStep(250)
         self.delay_slider.setValue(120)
-        self.delay_slider.valueChanged.connect(
-            lambda v: self.delay_label.setText(f"Move Delay: {v} ms")
-        )
+
+        self.delay_spin = QSpinBox()
+        self.delay_spin.setRange(0, 5000)
+        self.delay_spin.setSingleStep(100)
+        self.delay_spin.setSuffix(" ms")
+        self.delay_spin.setValue(120)
+        self.delay_spin.setMinimumWidth(88)
+
+        self.delay_slider.valueChanged.connect(self.delay_spin.setValue)
+        self.delay_spin.valueChanged.connect(self.delay_slider.setValue)
+
         speed_row.addWidget(self.delay_label)
-        speed_row.addWidget(self.delay_slider)
+        speed_row.addWidget(self.delay_slider, stretch=1)
+        speed_row.addWidget(self.delay_spin)
         play_layout.addLayout(speed_row)
 
         right_col.addWidget(play_box)
@@ -564,15 +573,18 @@ class WorkbenchWindow(QMainWindow):
     ) -> None:
         self.prompt_variant_combo.blockSignals(True)
         self.prompt_variant_combo.clear()
-        variants = self._prompt_registry.list_variants(game_name) or ["default"]
-        # Put "default" first for clean UX, followed by named variants alphabetically
-        ordered = (["default"] if "default" in variants else []) + [
-            v for v in variants if v != "default"
+        variants = self._prompt_registry.list_variants(game_name)
+        named = [v for v in variants if v != "default"]
+        display_variants = named if named else ["minimal"]
+        # Put "minimal" first for clean UX, followed by other named variants alphabetically
+        ordered = (["minimal"] if "minimal" in display_variants else []) + [
+            v for v in display_variants if v != "minimal"
         ]
         for variant in ordered:
             self.prompt_variant_combo.addItem(variant, userData=variant)
-        if selected_variant:
-            idx = self.prompt_variant_combo.findData(selected_variant)
+        target = "minimal" if selected_variant == "default" else selected_variant
+        if target:
+            idx = self.prompt_variant_combo.findData(target)
             if idx >= 0:
                 self.prompt_variant_combo.setCurrentIndex(idx)
         self.prompt_variant_combo.blockSignals(False)
@@ -717,8 +729,8 @@ class WorkbenchWindow(QMainWindow):
             cur_effort = self.reasoning_effort_combo.currentData()
             self.reasoning_effort_combo.blockSignals(True)
             self.reasoning_effort_combo.clear()
-            self.reasoning_effort_combo.addItem("Default", userData=None)
             if supports_reasoning is False:
+                self.reasoning_effort_combo.addItem("Not Supported", userData=None)
                 self.reasoning_effort_combo.setCurrentIndex(0)
                 self.reasoning_effort_combo.setEnabled(False)
                 self.reasoning_effort_combo.setToolTip(
@@ -746,7 +758,7 @@ class WorkbenchWindow(QMainWindow):
         initial_agent: str,
         initial_provider: str | None = None,
         initial_model: str | None = None,
-        initial_prompt_variant: str = "default",
+        initial_prompt_variant: str = "minimal",
         initial_observation_mode: str = "text",
         initial_image_detail: str = DEFAULT_IMAGE_DETAIL,
         initial_reasoning_effort: str | None = None,
@@ -807,7 +819,11 @@ class WorkbenchWindow(QMainWindow):
         self.image_detail_combo.blockSignals(False)
 
         self.reasoning_effort_combo.blockSignals(True)
-        eff_idx = self.reasoning_effort_combo.findData(initial_reasoning_effort)
+        eff_idx = (
+            self.reasoning_effort_combo.findData(initial_reasoning_effort)
+            if initial_reasoning_effort is not None
+            else -1
+        )
         self.reasoning_effort_combo.setCurrentIndex(eff_idx if eff_idx >= 0 else 0)
         self.reasoning_effort_combo.blockSignals(False)
 
@@ -894,8 +910,7 @@ class WorkbenchWindow(QMainWindow):
         self._generation_id += 1
         self._move_in_flight = False
         self._run_finalized = False
-        self.alert_banner.setVisible(False)
-        self.alert_banner.setText("")
+        self._clear_alert()
         self.play_pause_btn.setText("Play")
 
         game_name = self._current_game_name()
@@ -950,7 +965,7 @@ class WorkbenchWindow(QMainWindow):
                 self.invalid_policy_combo.currentData() or "forfeit"
             )
             agent_kwargs["prompt_variant"] = (
-                self.prompt_variant_combo.currentData() or "default"
+                self.prompt_variant_combo.currentData() or "minimal"
             )
             agent_kwargs["observation_mode"] = self.obs_mode_combo.currentData() or "text"
             agent_kwargs["image_detail"] = (
@@ -979,7 +994,7 @@ class WorkbenchWindow(QMainWindow):
                     "random_fallback" if inv_policy == "random_fallback" else "forfeit"
                 )
                 agent_kwargs["prompt_variant"] = (
-                    self.prompt_variant_combo.currentData() or "default"
+                    self.prompt_variant_combo.currentData() or "minimal"
                 )
                 agent_kwargs["observation_mode"] = self.obs_mode_combo.currentData() or "text"
                 agent_kwargs["image_detail"] = (
@@ -1005,6 +1020,7 @@ class WorkbenchWindow(QMainWindow):
             self.play_pause_btn.setEnabled(False)
             self.step_btn.setEnabled(False)
             self.delay_slider.setEnabled(False)
+            self.delay_spin.setEnabled(False)
             self.tel_last_move.setText("—")
             self.tel_tokens.setText("0 in / 0 out")
             self.tel_invalid.setText("0")
@@ -1053,6 +1069,7 @@ class WorkbenchWindow(QMainWindow):
         self.play_pause_btn.setEnabled(not is_human)
         self.step_btn.setEnabled(not is_human)
         self.delay_slider.setEnabled(not is_human)
+        self.delay_spin.setEnabled(not is_human)
 
         self.tel_last_move.setText("—")
         self.tel_tokens.setText("0 in / 0 out")
@@ -1080,6 +1097,10 @@ class WorkbenchWindow(QMainWindow):
     def _show_alert(self, text: str) -> None:
         self.alert_banner.setText(text)
         self.alert_banner.setVisible(True)
+
+    def _clear_alert(self) -> None:
+        self.alert_banner.setVisible(False)
+        self.alert_banner.setText("")
 
     def _update_thinking_elapsed(self) -> None:
         if not self._move_in_flight:
@@ -1226,6 +1247,7 @@ class WorkbenchWindow(QMainWindow):
     def toggle_play_pause(self) -> None:
         if self._game is None or self._agent is None or self._agent.is_human:
             return
+        self._clear_alert()
         if self._is_run_finished():
             self.start_new_game()
         if self._auto_playing:
@@ -1245,6 +1267,7 @@ class WorkbenchWindow(QMainWindow):
             return
         if self._move_in_flight:
             return
+        self._clear_alert()
         self._auto_playing = False
         self.play_pause_btn.setText("Play")
         self._step_pending = True
@@ -1342,8 +1365,7 @@ class WorkbenchWindow(QMainWindow):
         self._generation_id += 1
         self._move_in_flight = False
         self._run_finalized = False
-        self.alert_banner.setVisible(False)
-        self.alert_banner.setText("")
+        self._clear_alert()
         self.play_pause_btn.setText("Play")
         for worker in list(self._active_workers):
             if worker.isRunning():

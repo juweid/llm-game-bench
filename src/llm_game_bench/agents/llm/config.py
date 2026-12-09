@@ -10,13 +10,19 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-type DecisionAPIKind = Literal["openai-decisions", "azure-decisions", "gemini-decisions"]
+type DecisionAPIKind = Literal[
+    "openai-decisions",
+    "azure-decisions",
+    "gemini-decisions",
+    "openrouter-decisions",
+]
 type LLMAPIKind = Literal["openai-responses"]
 
 DECISION_API_KINDS: tuple[DecisionAPIKind, ...] = (
     "openai-decisions",
     "azure-decisions",
     "gemini-decisions",
+    "openrouter-decisions",
 )
 LLM_API_KINDS: tuple[LLMAPIKind, ...] = ("openai-responses",)
 
@@ -365,6 +371,25 @@ def default_decision_model(
     return defn.default_decision_model
 
 
+def _iter_toml_preset_entries(
+    section: dict[str, Any],
+    prefix: str = "",
+) -> list[tuple[str, dict[str, Any]]]:
+    """Flatten preset tables, recovering aliases split by unquoted dots (e.g. `[decision.v1.3]`)."""
+    entries: list[tuple[str, dict[str, Any]]] = []
+    for raw_key, value in section.items():
+        if not isinstance(value, dict):
+            continue
+        key = str(raw_key).strip()
+        if not key:
+            continue
+        alias = f"{prefix}.{key}" if prefix else key
+        if "model" in value and not isinstance(value["model"], dict):
+            entries.append((alias, value))
+        entries.extend(_iter_toml_preset_entries(value, prefix=alias))
+    return entries
+
+
 def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
     if not path.is_file():
         return []
@@ -374,9 +399,7 @@ def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
         return []
 
     loaded: list[DecisionModelPreset] = []
-    for alias, cfg in section.items():
-        if not isinstance(cfg, dict):
-            continue
+    for alias, cfg in _iter_toml_preset_entries(section):
         model = str(cfg.get("model", "")).strip()
         if not model:
             continue
@@ -506,9 +529,7 @@ def _load_toml_llm_presets(path: Path) -> list[LLMModelPreset]:
         return []
 
     loaded: list[LLMModelPreset] = []
-    for alias, cfg in section.items():
-        if not isinstance(cfg, dict):
-            continue
+    for alias, cfg in _iter_toml_preset_entries(section):
         model = str(cfg.get("model", "")).strip()
         if not model:
             continue

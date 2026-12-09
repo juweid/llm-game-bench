@@ -1067,3 +1067,195 @@ enabled = false
     assert parse_agent_spec(
         "llm:openrouter:openai/gpt-5.4-mini", models_file=toml_file
     ) == ("llm", {"provider_name": "openrouter", "model": "openai/gpt-5.4-mini"})
+
+
+def test_models_toml_supports_dotted_preset_aliases(tmp_path: Path):
+    from llm_game_bench.agents.llm.config import load_llm_presets
+
+    toml_file = tmp_path / "models.toml"
+    toml_file.write_text(
+        """
+[decision.pplx-decider-v1.3]
+provider = "openrouter"
+model = "perplexity/pplx-decider-v1.3:free"
+supports_images = true
+
+[decision."quoted-v2.0"]
+provider = "openrouter"
+model = "acme/quoted-v2.0"
+
+[llm.deepseek-v4.1]
+provider = "bifrost"
+model = "vertex/deepseek-v4.1"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    dec_by_alias = {p.alias: p for p in load_decision_presets(models_file=toml_file)}
+    assert "pplx-decider-v1.3" in dec_by_alias
+    assert dec_by_alias["pplx-decider-v1.3"].provider == "openrouter"
+    assert dec_by_alias["pplx-decider-v1.3"].model == "perplexity/pplx-decider-v1.3:free"
+    assert "quoted-v2.0" in dec_by_alias
+    assert dec_by_alias["quoted-v2.0"].model == "acme/quoted-v2.0"
+
+    llm_by_alias = {p.alias: p for p in load_llm_presets(models_file=toml_file)}
+    assert "deepseek-v4.1" in llm_by_alias
+    assert llm_by_alias["deepseek-v4.1"].model == "vertex/deepseek-v4.1"
+
+
+def test_openrouter_decisions_provider_payload_parsing_and_factory(tmp_path: Path):
+    import json
+    from llm_game_bench.agents.llm.providers.openrouter_decisions import (
+        OpenRouterDecisionProvider,
+        build_openrouter_decisions_payload,
+        normalize_openrouter_decisions_url,
+        parse_openrouter_answer,
+    )
+
+    assert (
+        normalize_openrouter_decisions_url(None)
+        == "https://openrouter.ai/api/alpha/decisions"
+    )
+    assert (
+        normalize_openrouter_decisions_url("https://openrouter.ai/api/v1")
+        == "https://openrouter.ai/api/alpha/decisions"
+    )
+    assert (
+        normalize_openrouter_decisions_url("https://openrouter.ai/api/alpha/decisions/")
+        == "https://openrouter.ai/api/alpha/decisions"
+    )
+
+    req = DecisionRequest(
+        model="perplexity/pplx-decider-v1.3:free",
+        input=[
+            TextPart(text="Match-3 board state"),
+            ImagePart(data_base64="AAAA", mime_type="image/png", detail="low"),
+        ],
+        questions=[
+            ChoiceQuestion(
+                name="next_move",
+                instructions="Pick best swap",
+                choices=[
+                    ChoiceOption(value="0,0-0,1", description="Swap (0,0) with (0,1)"),
+                    ChoiceOption(value="1,0-1,1", description="Swap (1,0) with (1,1)"),
+                ],
+            ),
+            PredicateQuestion(
+                name="has_cascade",
+                instructions="Will this cascade?",
+                true_description="Triggers chain reaction",
+                false_description="Single match only",
+            ),
+            ScoreQuestion(
+                name="move_quality",
+                instructions="Rate move quality",
+                levels=[ScoreLevel(label="poor"), ScoreLevel(label="great")],
+            ),
+        ],
+    )
+    payload = build_openrouter_decisions_payload(req)
+    assert payload["model"] == "perplexity/pplx-decider-v1.3:free"
+    assert payload["state"] == [
+        "Match-3 board state",
+        {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64,AAAA"},
+        },
+    ]
+    assert "assets" not in payload
+    assert payload["questions"]["has_cascade"]["type"] == "noul"
+    assert payload["questions"]["has_cascade"]["criteria"] == {
+        "true": "Triggers chain reaction",
+        "false": "Single match only",
+    }
+
+    provider = OpenRouterDecisionProvider(
+        base_url="https://openrouter.ai/api/v1",
+        api_key="or-test-key",
+    )
+    captured: dict[str, object] = {}
+
+    def fake_post(url, body, headers, timeout_s):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["body"] = body
+        return (
+            200,
+            json.dumps(
+                {
+                    "id": "dec-123",
+                    "model": "perplexity/pplx-decider-v1.3:free",
+                    "provider": "Perplexity",
+                    "answers": {
+                        "next_move": {
+                            "type": "choice",
+                            "choice": "0,0-0,1",
+                            "probabilities": {"0,0-0,1": 0.78, "1,0-1,1": 0.22},
+                            "confidence": 0.78,
+                        },
+                        "has_cascade": {
+                            "type": "noul",
+                            "noul": 0.65,
+                        },
+                        "move_quality": {
+                            "type": "score",
+                            "score": 0.9,
+                            "probabilities": {"0": 0.1, "1": 0.9},
+                        },
+                    },
+                    "usage": {"prompt_tokens": 180, "completion_tokens": 0, "cost": 0.0},
+                }
+            ),
+        )
+
+    provider._post_json = fake_post  # type: ignore[method-assign]
+    result = provider.decide(req)
+
+    assert captured["url"] == "https://openrouter.ai/api/alpha/decisions"
+    assert captured["headers"]["Authorization"] == "Bearer or-test-key"  # type: ignore[index]
+    assert result.input_tokens == 180
+    assert result.output_tokens == 0
+    assert result.metadata["gateway_provider"] == "Perplexity"
+    assert result.metadata["cost"] == 0.0
+    choice_ans = result.get_choice("next_move")
+    assert choice_ans is not None
+    assert choice_ans.choice == "0,0-0,1"
+    assert choice_ans.confidence == pytest.approx(0.78)
+    assert isinstance(result.answers["has_cascade"], PredicateAnswer)
+    assert result.answers["has_cascade"].probability == pytest.approx(0.65)
+    assert isinstance(result.answers["move_quality"], ScoreAnswer)
+    assert result.answers["move_quality"].probabilities == {"poor": 0.1, "great": 0.9}
+
+    # Also handles list-formatted probabilities & `value` field
+    alt_choice = parse_openrouter_answer(
+        "next_move",
+        {
+            "type": "choice",
+            "value": "UP",
+            "probabilities": [
+                {"value": "UP", "probability": 0.91},
+                {"value": "DOWN", "probability": 0.09},
+            ],
+        },
+        None,
+    )
+    assert isinstance(alt_choice, ChoiceAnswer)
+    assert alt_choice.choice == "UP"
+    assert alt_choice.probabilities == {"UP": 0.91, "DOWN": 0.09}
+
+    # Factory routes `openrouter-decisions` to OpenRouterDecisionProvider
+    toml_file = tmp_path / "or_models.toml"
+    toml_file.write_text(
+        """
+[providers.openrouter]
+display_name = "OpenRouter"
+decision_api = "openrouter-decisions"
+base_url_env = "OPENROUTER_BASE_URL"
+api_key_env = "OPENROUTER_API_KEY"
+""".strip(),
+        encoding="utf-8",
+    )
+    assert isinstance(
+        build_decision_provider("openrouter", models_file=toml_file),
+        OpenRouterDecisionProvider,
+    )

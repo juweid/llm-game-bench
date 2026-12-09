@@ -14,6 +14,9 @@ from llm_game_bench.agents.llm.providers.base import DecisionProvider, LLMProvid
 from llm_game_bench.agents.llm.providers.gemini_decisions import GeminiDecisionProvider
 from llm_game_bench.agents.llm.providers.openai_decisions import OpenAIDecisionProvider
 from llm_game_bench.agents.llm.providers.openai_responses import OpenAIResponsesProvider
+from llm_game_bench.agents.llm.providers.openrouter_decisions import (
+    OpenRouterDecisionProvider,
+)
 
 
 def build_decision_provider(
@@ -31,11 +34,13 @@ def build_decision_provider(
         return AzureDecisionProvider(config_loader=loader)
     if defn.decision_api == "gemini-decisions":
         return GeminiDecisionProvider(config_loader=loader)
+    if defn.decision_api == "openrouter-decisions":
+        return OpenRouterDecisionProvider(config_loader=loader)
 
     raise ValueError(
         f"Provider '{defn.name}' does not define a `decision_api` adapter. "
-        "Configure `decision_api` ('openai-decisions', 'azure-decisions', or 'gemini-decisions') "
-        "in models.toml."
+        "Configure `decision_api` ('openai-decisions', 'azure-decisions', "
+        "'gemini-decisions', or 'openrouter-decisions') in models.toml."
     )
 
 

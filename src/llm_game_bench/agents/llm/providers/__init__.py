@@ -40,6 +40,9 @@ from llm_game_bench.agents.llm.providers.openai_responses import (
     OpenAIResponsesProvider,
     extract_responses_usage,
 )
+from llm_game_bench.agents.llm.providers.openrouter_decisions import (
+    OpenRouterDecisionProvider,
+)
 
 __all__ = [
     "AzureDecisionProvider",
@@ -61,6 +64,7 @@ __all__ = [
     "MAX_DECISION_CHOICES",
     "OpenAIDecisionProvider",
     "OpenAIResponsesProvider",
+    "OpenRouterDecisionProvider",
     "PredicateAnswer",
     "PredicateQuestion",
     "ReasoningEffort",

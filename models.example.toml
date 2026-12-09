@@ -4,7 +4,7 @@
 # Set `supports_images = false` on text-only models to disable image observation modes automatically.
 #
 # Supported wire-protocol adapters:
-#   decision_api: "openai-decisions" | "azure-decisions" | "gemini-decisions"
+#   decision_api: "openai-decisions" | "azure-decisions" | "gemini-decisions" | "openrouter-decisions"
 #   llm_api:      "openai-responses"
 
 # ---- Providers ----
