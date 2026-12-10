@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 type Coord = tuple[int, int]
@@ -320,3 +321,58 @@ def analyze_minesweeper(
         mine_cells=frozenset(known_mines),
         mine_probabilities=probs,
     )
+
+
+def is_minesweeper_solvable(
+    *,
+    width: int,
+    height: int,
+    mines: set[Coord],
+    opening: Coord,
+    require_non_trivial: bool = True,
+    exact_component_limit: int = 16,
+) -> bool:
+    """Return True iff `mines` can be cleared from `opening` with zero forced guesses.
+
+    Simulates pure logical deduction (`analyze_minesweeper`) from the initial
+    flood-fill at `opening`. When `require_non_trivial=True`, rejects boards
+    where the opening flood-fill already reveals every safe cell.
+    """
+    if opening in mines:
+        return False
+
+    num_mines = len(mines)
+    safe_total = width * height - num_mines
+    revealed: dict[Coord, int] = {}
+
+    def _flood(start: Coord) -> None:
+        queue: deque[Coord] = deque([start])
+        while queue:
+            cur = queue.popleft()
+            if cur in revealed or cur in mines:
+                continue
+            clue = sum(1 for nb in neighbors(cur, width, height) if nb in mines)
+            revealed[cur] = clue
+            if clue == 0:
+                for nb in neighbors(cur, width, height):
+                    if nb not in revealed and nb not in mines:
+                        queue.append(nb)
+
+    _flood(opening)
+    if require_non_trivial and len(revealed) >= safe_total:
+        return False
+
+    while len(revealed) < safe_total:
+        analysis = analyze_minesweeper(
+            width=width,
+            height=height,
+            num_mines=num_mines,
+            revealed_clues=revealed,
+            exact_component_limit=exact_component_limit,
+        )
+        if not analysis.safe_cells:
+            return False
+        for safe_cell in analysis.safe_cells:
+            _flood(safe_cell)
+
+    return True

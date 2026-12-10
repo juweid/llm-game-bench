@@ -74,24 +74,42 @@ def test_minesweeper_coordinates_scale_beyond_26_columns():
     assert split_coord_factors("REVEAL_AD16") == ("AD", "16")
 
 
-def test_minesweeper_first_click_safe_flood_fill_and_determinism():
+def test_minesweeper_preopened_deterministic_solvable_opening():
     g1 = GameMinesweeper()
     g2 = GameMinesweeper()
-    g1.reset(seed=42)
-    g2.reset(seed=42)
+    s1 = g1.reset(seed=42)
+    s2 = g2.reset(seed=42)
 
     assert g1.width == 9 and g1.height == 9 and g1.num_mines == 10
-    assert len(g1.legal_actions()) == 81
-
-    r1 = g1.step("E5")
-    r2 = g2.step("E5")
-    assert r1.done is False
-    assert r1.state.board == r2.state.board
-    # 3x3 neighborhood around E5 (4,4) must be mine-free -> clue at E5 is 0 -> flood-fill >= 9 cells
+    assert s1.board == s2.board
+    assert s1.metadata == s2.metadata
+    # Opening move at E5 (4,4) is already revealed before turn 1; score & turn start at 0
+    assert g1.turn == 0
+    assert g1.score == 0
+    assert g1.is_over() is False
     assert g1.revealed_clues[(4, 4)] == 0
     assert g1.safe_revealed >= 9
-    assert r1.reward == g1.safe_revealed * 10.0
+    assert g1.safe_left == g1.safe_total - g1.safe_revealed
     assert "E5" not in g1.legal_actions()
+    assert len(g1.legal_actions()) == 81 - g1.safe_revealed
+
+    # Turn 0 already has at least one logically guaranteed safe cell (no guessing needed)
+    analysis = analyze_minesweeper(
+        width=g1.width,
+        height=g1.height,
+        num_mines=g1.num_mines,
+        revealed_clues=g1.revealed_clues,
+    )
+    assert analysis.safe_cells
+    safe_coord = min(analysis.safe_cells)
+    safe_label = coord_to_label(safe_coord[0], safe_coord[1])
+    r1 = g1.step(safe_label)
+    r2 = g2.step(safe_label)
+    assert r1.state.board == r2.state.board
+    assert r1.reward >= 10.0
+    assert g1.score == int(r1.reward)
+    assert g1.turn == 1
+    assert safe_label not in g1.legal_actions()
 
 
 def test_minesweeper_win_mine_death_blunder_and_allow_flags():
@@ -161,24 +179,20 @@ def test_coupled_subset_deduction_and_constraint_solver():
     assert (0, 2) in analysis.safe_cells
     assert analysis.mine_probabilities[(0, 2)] == 0.0
 
-    # ConstraintMinesweeperAgent should win the majority of standard 9x9 (10 mines) seeds
+    # Every generated 9x9 (10 mines) board must be 100% logically solvable with zero forced guesses
     runner = MatchRunner(max_turns=100)
     solver = ConstraintMinesweeperAgent()
-    wins = 0
-    for seed in range(10):
+    for seed in range(20):
         summary = runner.run(GameMinesweeper(), solver, seed=seed)
+        assert summary.won is True
+        assert summary.game_metrics["forced_guesses"] == 0
         assert summary.game_metrics["mine_blunder"] is False
         assert summary.game_metrics["missed_safe_moves"] == 0
-        if summary.won:
-            wins += 1
-    assert wins >= 7
 
 
 def test_minesweeper_all_four_prompt_variants_and_png_renderer():
     game = GameMinesweeper()
-    game.reset(seed=42)
-    game.step("E5")
-    state = game.get_state()
+    state = game.reset(seed=42)
 
     # 1. PNG renderer produces compact labeled 288x288 PNG
     png_bytes = render_minesweeper_board_png(state, size=288)
@@ -232,7 +246,9 @@ def test_minesweeper_all_four_prompt_variants_and_png_renderer():
     # 3. factored (FactoredChoicePlanner: col + row) works even on 16x16 = 256 cells (>255)!
     big_game = GameMinesweeper(width=16, height=16, num_mines=40)
     big_game.reset(seed=7)
-    assert len(big_game.legal_actions()) == 256
+    assert len(big_game.action_space) == 256
+    big_target = big_game.legal_actions()[0]
+    big_col, big_row = split_coord_factors(big_target)
     factored_reqs: list[DecisionRequest] = []
 
     class _FactoredProvider:
@@ -241,10 +257,16 @@ def test_minesweeper_all_four_prompt_variants_and_png_renderer():
             return DecisionResult(
                 answers={
                     "col": ChoiceAnswer(
-                        name="col", choice="H", confidence=0.8, probabilities={"H": 0.8, "A": 0.2}
+                        name="col",
+                        choice=big_col,
+                        confidence=0.8,
+                        probabilities={big_col: 0.8, "H": 0.2},
                     ),
                     "row": ChoiceAnswer(
-                        name="row", choice="8", confidence=0.9, probabilities={"8": 0.9, "1": 0.1}
+                        name="row",
+                        choice=big_row,
+                        confidence=0.9,
+                        probabilities={big_row: 0.9, "8": 0.1},
                     ),
                 },
                 model=request.model,
@@ -261,7 +283,7 @@ def test_minesweeper_all_four_prompt_variants_and_png_renderer():
         action_space="all",
     )
     resp_f = factored_agent.select_action(big_game)
-    assert resp_f.action == "H8"
+    assert resp_f.action == big_target
     assert [q.name for q in factored_reqs[0].questions] == ["col", "row"]
     assert all(isinstance(q, ChoiceQuestion) and len(q.choices) == 16 for q in factored_reqs[0].questions)
 
@@ -302,12 +324,14 @@ def test_minesweeper_all_four_prompt_variants_and_png_renderer():
     # 5. scored-frontier (max P(safe)) & scored-frontier-mine (min P(mine))
     from llm_game_bench.agents.llm.prompts import minesweeper_frontier_candidates
 
-    fresh = GameMinesweeper()
-    fresh.reset(seed=42)
-    opening_cands = minesweeper_frontier_candidates(fresh, fresh.legal_actions())
-    assert len(opening_cands) == 9  # compact opening set instead of all 81 cells
+    # Custom unrevealed board fallback still yields compact 9-cell opening set
+    unopened = GameMinesweeper()
+    unopened.load_board(mines={(0, 0)}, revealed=[])
+    opening_cands = minesweeper_frontier_candidates(unopened, unopened.legal_actions())
+    assert len(opening_cands) == 9
     assert "E5" in opening_cands
 
+    # Standard reset board is already pre-opened -> frontier narrows immediately on turn 0
     frontier = minesweeper_frontier_candidates(game, legal)
     assert 0 < len(frontier) < len(legal)  # strictly narrows to frontier cells
 
@@ -356,7 +380,9 @@ def test_minesweeper_gui_mouse_clicks_flags_and_solver(tmp_path: Path):
     )
     assert isinstance(win.board_widget, BoardMinesweeperWidget)
     assert win.highlight_title.text() == "SAFE LEFT"
-    assert win.highlight_val.text() == "71"
+    initial_safe_left = int(win.highlight_val.text())
+    assert 0 < initial_safe_left < 71  # opening area is pre-revealed on reset
+    assert win._game is not None and win._game.turn == 0 and win._game.score == 0
     assert win.agent_combo.findData("constraint-minesweeper") >= 0
     assert win.agent_combo.findData("expectimax-2048") == -1
     assert win.prompt_variant_combo.findData("factored") >= 0
@@ -364,25 +390,34 @@ def test_minesweeper_gui_mouse_clicks_flags_and_solver(tmp_path: Path):
 
     win.board_widget.resize(420, 420)
     ox, oy, cell, _w, _h, _rect, _axis = win.board_widget._compute_layout()
-    # Center of cell E5 = (row=4, col=4)
-    center_e5 = QPointF(ox + 4.5 * cell, oy + 4.5 * cell)
+    # Pick a guaranteed-safe unrevealed cell on the pre-opened board
+    assert isinstance(win._game, GameMinesweeper)
+    analysis = analyze_minesweeper(
+        width=win._game.width,
+        height=win._game.height,
+        num_mines=win._game.num_mines,
+        revealed_clues=win._game.revealed_clues,
+    )
+    assert analysis.safe_cells
+    target_r, target_c = min(analysis.safe_cells)
+    center_target = QPointF(ox + (target_c + 0.5) * cell, oy + (target_r + 0.5) * cell)
 
-    # Right-click places local visual flag on E5 -> left-click is safely ignored
+    # Right-click places local visual flag on target -> left-click is safely ignored
     r_click = QMouseEvent(
         QMouseEvent.Type.MouseButtonPress,
-        center_e5,
-        center_e5,
+        center_target,
+        center_target,
         Qt.MouseButton.RightButton,
         Qt.MouseButton.RightButton,
         Qt.KeyboardModifier.NoModifier,
     )
     win.board_widget.mousePressEvent(r_click)
-    assert (4, 4) in win.board_widget._local_flags
+    assert (target_r, target_c) in win.board_widget._local_flags
 
     l_click = QMouseEvent(
         QMouseEvent.Type.MouseButtonPress,
-        center_e5,
-        center_e5,
+        center_target,
+        center_target,
         Qt.MouseButton.LeftButton,
         Qt.MouseButton.LeftButton,
         Qt.KeyboardModifier.NoModifier,
@@ -390,12 +425,12 @@ def test_minesweeper_gui_mouse_clicks_flags_and_solver(tmp_path: Path):
     win.board_widget.mousePressEvent(l_click)
     assert win._game is not None and win._game.turn == 0  # protected by local flag
 
-    # Right-click again unflags E5 -> left-click reveals E5 cleanly
+    # Right-click again unflags target -> left-click reveals it cleanly
     win.board_widget.mousePressEvent(r_click)
-    assert (4, 4) not in win.board_widget._local_flags
+    assert (target_r, target_c) not in win.board_widget._local_flags
     win.board_widget.mousePressEvent(l_click)
     assert win._game.turn == 1
-    assert int(win.highlight_val.text()) < 71
+    assert int(win.highlight_val.text()) < initial_safe_left
 
     # Switch to constraint-minesweeper and step once
     solver_idx = win.agent_combo.findData("constraint-minesweeper")

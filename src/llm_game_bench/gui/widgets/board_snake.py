@@ -284,7 +284,17 @@ class BoardSnakeWidget(GameBoardWidget):
             death = meta.get("death_reason") if isinstance(meta, dict) else None
             title = "Board Cleared!" if self._state.won else "Game Over"
             length = meta.get("length", len(snake)) if isinstance(meta, dict) else len(snake)
-            reason_suffix = f"  •  Hit {death}" if death and not self._state.won else ""
+            reason_suffix = ""
+            if death and not self._state.won:
+                if death == "starvation":
+                    max_hunger = (
+                        meta.get("max_steps_without_food", 100)
+                        if isinstance(meta, dict)
+                        else 100
+                    )
+                    reason_suffix = f"  •  Starved ({max_hunger} turns without apple)"
+                else:
+                    reason_suffix = f"  •  Hit {death}"
             stats_line = f"Score: {self._state.score:,}  •  Length: {length}{reason_suffix}"
             self._draw_overlay(painter, board_rect, side, title, stats_line, "Press R to restart")
         elif self._human_mode and self._paused and self._started:

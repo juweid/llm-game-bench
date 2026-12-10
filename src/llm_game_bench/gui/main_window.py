@@ -1180,9 +1180,13 @@ class WorkbenchWindow(QMainWindow):
             key, label = self._ui_spec.highlight_metric
             if key in summary.game_metrics:
                 extra_metric = f" | {label}: {summary.game_metrics[key]}"
+        reason_detail = ""
+        death_reason = summary.game_metrics.get("death_reason")
+        if death_reason and not summary.won and not forfeited:
+            reason_detail = f" | Reason: {death_reason}"
         self.log_view.appendPlainText(
             f"=== {status} | Final Score: {summary.final_score:,}"
-            f"{extra_metric} | Turns: {summary.total_turns} | "
+            f"{extra_metric}{reason_detail} | Turns: {summary.total_turns} | "
             f"Avg: {summary.avg_latency_ms:.2f} ms ==="
         )
 

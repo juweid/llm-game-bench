@@ -86,7 +86,7 @@ def build_default_registry() -> Registry:
             name=GameMinesweeper.name,
             display_name=GameMinesweeper.display_name,
             factory=GameMinesweeper,
-            description="Classic 9x9 Minesweeper (10 mines) with first-click safety and multi-planner support.",
+            description="Classic 9x9 Minesweeper (10 mines) with pre-opened deterministic no-guess boards and multi-planner support.",
         )
     )
     reg.register_game(

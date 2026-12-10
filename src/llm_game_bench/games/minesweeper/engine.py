@@ -14,6 +14,7 @@ from llm_game_bench.core.types import GameState, MetricValue, StepResult
 from llm_game_bench.games.minesweeper.deduction import (
     Coord,
     analyze_minesweeper,
+    is_minesweeper_solvable,
     neighbors,
 )
 
@@ -77,8 +78,11 @@ class GameMinesweeper(Game[MinesweeperBoard]):
     """Classic Minesweeper engine (default 9x9 Beginner with 10 mines).
 
     Design features:
-    - **First-click safe**: mines are placed after the first reveal, keeping the
-      clicked cell and its 3x3 neighborhood mine-free for a guaranteed opening.
+    - **Deterministic pre-opened no-guess boards**: on `reset(seed=...)`, mines are
+      placed deterministically avoiding the 3x3 neighborhood of `opening_cell`
+      (center cell `E5` on 9x9), verified logically solvable with zero forced
+      guesses (`guarantee_solvable=True`), and the opening flood-fill is applied
+      before turn 1 so every agent starts on the exact same board.
     - **Reveal-only by default (`allow_flags=False`)**: actions are `A1`..`I9`.
       Setting `allow_flags=True` exposes `REVEAL_<coord>` and `FLAG_<coord>`
       without changing any core engine logic.
@@ -97,6 +101,9 @@ class GameMinesweeper(Game[MinesweeperBoard]):
         num_mines: int = 10,
         allow_flags: bool = False,
         safe_cell_points: int = 10,
+        opening_cell: Coord | None = None,
+        guarantee_solvable: bool = True,
+        max_generation_attempts: int = 256,
     ) -> None:
         if width < 3 or height < 3:
             raise ValueError("Minesweeper board must be at least 3x3.")
@@ -104,11 +111,25 @@ class GameMinesweeper(Game[MinesweeperBoard]):
             raise ValueError(
                 f"num_mines must be in [1, {width * height - 1}], got {num_mines}."
             )
+        resolved_opening: Coord = (
+            (int(opening_cell[0]), int(opening_cell[1]))
+            if opening_cell is not None
+            else (height // 2, width // 2)
+        )
+        if not (0 <= resolved_opening[0] < height and 0 <= resolved_opening[1] < width):
+            raise ValueError(
+                f"opening_cell {resolved_opening} is out of bounds for {width}x{height} board."
+            )
+        if max_generation_attempts < 1:
+            raise ValueError("max_generation_attempts must be at least 1.")
         self.width = width
         self.height = height
         self.num_mines = num_mines
         self.allow_flags = allow_flags
         self.safe_cell_points = safe_cell_points
+        self.opening_cell: Coord = resolved_opening
+        self.guarantee_solvable = guarantee_solvable
+        self._max_generation_attempts = max_generation_attempts
 
         coords = [coord_to_label(r, c) for r in range(height) for c in range(width)]
         if allow_flags:
@@ -177,7 +198,29 @@ class GameMinesweeper(Game[MinesweeperBoard]):
         if len(candidates) < self.num_mines:
             # Fallback for very small/dense boards: guarantee only first_click itself is safe
             candidates = [cell for cell in all_cells if cell != first_click]
-        self._mines = set(self._rng.sample(candidates, self.num_mines))
+
+        if not self.guarantee_solvable:
+            self._mines = set(self._rng.sample(candidates, self.num_mines))
+            self._mines_placed = True
+            return
+
+        first_sample: set[Coord] | None = None
+        for _ in range(self._max_generation_attempts):
+            sample = set(self._rng.sample(candidates, self.num_mines))
+            if first_sample is None:
+                first_sample = sample
+            if is_minesweeper_solvable(
+                width=self.width,
+                height=self.height,
+                mines=sample,
+                opening=first_click,
+                require_non_trivial=True,
+            ):
+                self._mines = sample
+                self._mines_placed = True
+                return
+
+        self._mines = first_sample if first_sample is not None else set()
         self._mines_placed = True
 
     def _build_grid(self) -> MinesweeperBoard:
@@ -214,6 +257,12 @@ class GameMinesweeper(Game[MinesweeperBoard]):
         self._forced_guesses = 0
         self._missed_safe_moves = 0
         self._mine_blunder = False
+
+        # Deterministically generate a solvable board and pre-open the fixed starting cell
+        self._place_mines_avoiding(self.opening_cell)
+        self._flood_reveal(self.opening_cell)
+        self._won = len(self._revealed) >= self.safe_total
+        self._is_over = self._won
         return self.get_state()
 
     def load_board(
@@ -322,6 +371,8 @@ class GameMinesweeper(Game[MinesweeperBoard]):
             "height": self.height,
             "num_mines": self.num_mines,
             "allow_flags": self.allow_flags,
+            "opening_cell": [self.opening_cell[0], self.opening_cell[1]],
+            "guarantee_solvable": self.guarantee_solvable,
             "safe_revealed": len(self._revealed),
             "safe_total": self.safe_total,
             "safe_left": self.safe_left,
@@ -507,6 +558,9 @@ class GameMinesweeper(Game[MinesweeperBoard]):
         copy_game.num_mines = self.num_mines
         copy_game.allow_flags = self.allow_flags
         copy_game.safe_cell_points = self.safe_cell_points
+        copy_game.opening_cell = self.opening_cell
+        copy_game.guarantee_solvable = self.guarantee_solvable
+        copy_game._max_generation_attempts = self._max_generation_attempts
         copy_game.action_space = self.action_space
         copy_game._seed = self._seed
         copy_game._rng = random.Random()

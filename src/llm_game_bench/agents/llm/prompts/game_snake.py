@@ -18,6 +18,7 @@ BASE_RULES_SNAKE = (
     "Each turn the snake moves 1 cell in the chosen direction. Eating 'F' grows the snake by 1 "
     "and adds +10 score. Hitting a wall or your own body immediately ends the game "
     "(moving onto the current tail cell 'T' is safe if you are not eating food on that move). "
+    "Going 100 consecutive turns without eating an apple also ends the game. "
     "Reversing 180 degrees directly into your neck is illegal. "
 )
 
@@ -27,6 +28,7 @@ BASE_VISUAL_RULES_SNAKE = (
     "to the tail, and the red circle is the food apple. "
     "Each turn the snake moves 1 cell in the chosen direction. Eating the apple grows the snake "
     "by 1 and adds +10 score. Hitting the outer wall or your own body ends the game. "
+    "Going 100 consecutive turns without eating an apple also ends the game. "
     "Reversing 180 degrees directly into your neck is illegal. "
 )
 

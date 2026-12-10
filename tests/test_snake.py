@@ -116,6 +116,45 @@ def test_snake_eat_grow_tail_vacate_and_deaths():
     assert starve_game.death_reason == "starvation"
 
 
+def test_snake_default_100_turn_starvation_prevents_infinite_loops():
+    game = GameSnake(width=8, height=8)
+    assert game.max_steps_without_food == 100
+
+    # Loop in a 2x2 square in the top-left corner while food sits far away at (7, 7)
+    game.load_state(
+        snake=[(1, 1), (1, 2), (2, 2), (2, 1)],
+        direction="LEFT",
+        food=(7, 7),
+        seed=99,
+    )
+    loop_moves = ("DOWN", "RIGHT", "UP", "LEFT")
+    for turn in range(1, 100):
+        res = game.step(loop_moves[(turn - 1) % 4])
+        assert res.done is False
+        assert game.get_metrics()["steps_since_food"] == turn
+
+    final_res = game.step(loop_moves[99 % 4])
+    assert final_res.done is True
+    assert game.is_over() is True
+    assert game.has_won() is False
+    assert game.death_reason == "starvation"
+    assert final_res.info["death_reason"] == "starvation"
+
+    # Eating an apple resets the starvation counter to 0
+    game.load_state(
+        snake=[(1, 1), (1, 2), (2, 2), (2, 1)],
+        direction="LEFT",
+        food=(2, 0),
+        steps_since_food=98,
+        seed=99,
+    )
+    assert game.step("DOWN").done is False  # steps_since_food -> 99, head at (2, 1)
+    eat_res = game.step("LEFT")  # eats food at (2, 0)
+    assert eat_res.done is False
+    assert eat_res.info["ate_food"] is True
+    assert game.get_metrics()["steps_since_food"] == 0
+
+
 def test_snake_board_clear_victory_and_clone_isolation():
     game = GameSnake(width=4, height=4)
     # 15 segments occupying all cells except (0, 3) where the final apple sits

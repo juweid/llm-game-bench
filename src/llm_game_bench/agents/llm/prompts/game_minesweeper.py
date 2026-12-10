@@ -80,9 +80,9 @@ BASE_RULES_MINESWEEPER = (
     "and row numbers (1, 2, ...) down the left. Symbols: '#' is an unrevealed cell, "
     "'.' is a revealed 0 (no adjacent mines), '1'-'8' shows how many of the 8 surrounding "
     "neighbors contain a mine, and 'F' (if present) is a flagged cell. "
-    "Your first reveal is always guaranteed safe. Choosing an unrevealed cell reveals it "
-    "(and flood-fills connected zeros). Revealing a mine immediately ends the game; "
-    "revealing every safe cell wins. "
+    "The opening area is already revealed and every board is logically solvable without guessing. "
+    "Choosing an unrevealed cell reveals it (and flood-fills connected zeros). "
+    "Revealing a mine immediately ends the game; revealing every safe cell wins. "
 )
 
 BASE_VISUAL_RULES_MINESWEEPER = (
@@ -90,8 +90,8 @@ BASE_VISUAL_RULES_MINESWEEPER = (
     "are labeled along the top and row numbers (1, 2, ...) along the left. "
     "Raised slate tiles are unrevealed cells; flat dark tiles are revealed safe cells "
     "(blank = 0 adjacent mines, colored numbers 1-8 = count of mines in the 8 surrounding "
-    "neighbors). Your first reveal is always guaranteed safe. Revealing a mine loses immediately; "
-    "revealing all safe cells wins. "
+    "neighbors). The opening area is already revealed and every board is logically solvable "
+    "without guessing. Revealing a mine loses immediately; revealing all safe cells wins. "
 )
 
 ACTION_INSTRUCTIONS_MINESWEEPER = (
@@ -101,11 +101,10 @@ ACTION_INSTRUCTIONS_MINESWEEPER = (
 _MINIMAL_GOAL = "Goal: reveal every safe cell without hitting a mine."
 _STRATEGY_GOAL = (
     "Goal: reveal every safe cell without hitting a mine. "
-    "On turn 1, pick a near-center cell to trigger a large opening flood-fill. "
-    "Afterward, inspect revealed numbers along the frontier: if a number N touches exactly N "
+    "Inspect revealed numbers along the frontier: if a number N touches exactly N "
     "hidden cells, all of them are mines; if all N mines adjacent to a number are already "
     "identified, every other hidden neighbor of that number is 100% safe to reveal. "
-    "Always prefer a logically guaranteed safe cell over guessing."
+    "Every board is solvable by logic alone — always choose a logically guaranteed safe cell."
 )
 
 FACTORED_PLANNER_MINESWEEPER = FactoredChoicePlanner(

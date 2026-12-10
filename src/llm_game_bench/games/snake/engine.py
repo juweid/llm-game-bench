@@ -12,6 +12,7 @@ from llm_game_bench.core.game import Game
 from llm_game_bench.core.types import GameState, MetricValue, StepResult
 
 ACTIONS: tuple[str, ...] = ("UP", "DOWN", "LEFT", "RIGHT")
+DEFAULT_MAX_STEPS_WITHOUT_FOOD: int = 100
 DELTAS: dict[str, tuple[int, int]] = {
     "UP": (-1, 0),
     "DOWN": (1, 0),
@@ -50,18 +51,21 @@ class GameSnake(Game[SnakeBoard]):
         width: int = 8,
         height: int = 8,
         apple_points: int = 10,
-        max_steps_without_food: int | None = None,
+        max_steps_without_food: int | None = DEFAULT_MAX_STEPS_WITHOUT_FOOD,
     ) -> None:
         if width < 4 or height < 4:
             raise ValueError("Snake board must be at least 4x4.")
+        resolved_max_steps = (
+            DEFAULT_MAX_STEPS_WITHOUT_FOOD
+            if max_steps_without_food is None
+            else max_steps_without_food
+        )
+        if resolved_max_steps < 1:
+            raise ValueError("max_steps_without_food must be at least 1.")
         self.width = width
         self.height = height
         self.apple_points = apple_points
-        self.max_steps_without_food = (
-            max_steps_without_food
-            if max_steps_without_food is not None
-            else width * height * 2
-        )
+        self.max_steps_without_food = resolved_max_steps
         self._rng = random.Random()
         self._seed: int | None = None
         self._snake: deque[Coord] = deque()
