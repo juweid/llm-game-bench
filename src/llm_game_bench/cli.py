@@ -24,6 +24,7 @@ from llm_game_bench.agents.llm.renderers import (
 )
 from llm_game_bench.benchmark import (
     aggregate_summaries,
+    export_run_gif,
     format_summary_table,
     load_run_summaries,
     run_benchmark_suite,
@@ -296,6 +297,18 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_gif(args: argparse.Namespace, reg: Registry) -> int:
+    out_path = export_run_gif(
+        args.run_dir,
+        output_path=args.out,
+        fps=args.fps,
+        size=args.size,
+        registry=reg,
+    )
+    print(f"Wrote animated replay GIF: {out_path}")
+    return 0
+
+
 def _cmd_gui(args: argparse.Namespace, reg: Registry) -> int:
     from llm_game_bench.gui.app import launch_gui
 
@@ -492,6 +505,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print table to stdout without writing report.md / results.csv.",
     )
 
+    gif_p = sub.add_parser(
+        "gif",
+        help="Export a logged run directory (summary.json + events.jsonl) as an animated replay GIF.",
+    )
+    gif_p.add_argument("run_dir", help="Run directory containing summary.json and events.jsonl.")
+    gif_p.add_argument("--out", default=None, help="Output .gif path (default: <run_dir>/replay.gif).")
+    gif_p.add_argument("--fps", type=float, default=10.0, help="Playback frames per second (default: 10).")
+    gif_p.add_argument("--size", type=int, default=384, help="Square board render size in px (default: 384).")
+
     sub.add_parser("list", help="List all registered games, agents, and decision presets.")
     return parser
 
@@ -509,6 +531,8 @@ def main(argv: list[str] | None = None) -> int:
     reg = build_default_registry()
     if args.command == "list":
         return _cmd_list(reg)
+    if args.command == "gif":
+        return _cmd_gif(args, reg)
     if args.command == "bench":
         return _cmd_bench(args, reg)
     if args.command == "gui":

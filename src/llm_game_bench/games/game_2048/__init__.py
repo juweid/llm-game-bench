@@ -11,7 +11,6 @@ from llm_game_bench.games.game_2048.heuristics import (
     bitboard_to_board,
     board_to_bitboard,
     evaluate_bitboard,
-    evaluate_board,
     move_bitboard,
 )
 
@@ -23,7 +22,6 @@ __all__ = [
     "board_to_bitboard",
     "compress_and_merge_line",
     "evaluate_bitboard",
-    "evaluate_board",
     "move_bitboard",
     "simulate_move",
 ]

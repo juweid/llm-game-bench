@@ -10,7 +10,6 @@ from llm_game_bench.core.types import AgentResponse, MetricValue
 from llm_game_bench.games.match3.engine import (
     GameMatch3,
     find_legal_swaps,
-    format_swap_action,
     parse_swap_action,
     simulate_swap_no_refill,
 )

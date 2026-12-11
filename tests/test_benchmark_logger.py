@@ -374,3 +374,25 @@ def test_multimode_suite_crashproof_image_resume_parallel_and_reports(tmp_path: 
 
     assert cli_main(["report", str(out_dir), "--game", "2048"]) == 0
     assert "Benchmark Report" in format_markdown_report(resumed_aggs, game="2048")
+
+
+def test_export_run_gif_for_logged_snake_run(tmp_path: Path):
+    from PIL import Image
+
+    out_dir = tmp_path / "snake_gif_runs"
+    summaries, _ = run_benchmark_suite(
+        game_name="snake",
+        agent_names=["random"],
+        seeds=[0],
+        output_dir=out_dir,
+        save_logs=True,
+        max_turns=6,
+    )
+    assert len(summaries) == 1
+    run_dir = out_dir / summaries[0].run_id
+    gif_path = run_dir / "replay.gif"
+    assert cli_main(["gif", str(run_dir), "--fps", "8", "--size", "224"]) == 0
+    assert gif_path.is_file()
+    with Image.open(gif_path) as img:
+        assert getattr(img, "is_animated", False) is True
+        assert getattr(img, "n_frames", 0) == summaries[0].total_turns + 1

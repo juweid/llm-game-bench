@@ -11,12 +11,14 @@ from llm_game_bench.benchmark.metrics import (
     run_identity_key,
     write_benchmark_reports,
 )
+from llm_game_bench.benchmark.replay import export_run_gif
 from llm_game_bench.benchmark.suite import run_benchmark_suite
 
 __all__ = [
     "AgentBenchmarkAggregate",
     "JSONLRunLogger",
     "aggregate_summaries",
+    "export_run_gif",
     "format_markdown_report",
     "format_summary_table",
     "generate_benchmark_charts",

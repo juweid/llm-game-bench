@@ -393,10 +393,7 @@ def format_markdown_report(
 
     if chart_paths:
         chart_titles = {
-            "score_by_mode": "Score by Model & Observation Mode",
-            "score_vs_cost": "Score vs. Cost Pareto Frontier",
-            "score_vs_latency": "Score vs. Latency Pareto Frontier",
-            "modality_heatmap": "Modality Comparison Heatmap",
+            "score_by_mode": "Score, Latency & Cost by Model & Observation Mode",
         }
         lines.extend(["", "## Charts", ""])
         for path in chart_paths:

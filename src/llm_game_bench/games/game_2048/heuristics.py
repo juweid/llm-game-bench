@@ -241,16 +241,6 @@ def count_empty_bitboard(bb: int) -> int:
     return x.bit_count()
 
 
-def count_distinct_tiles(bb: int) -> int:
-    bitset = 0
-    tmp = bb
-    while tmp:
-        bitset |= 1 << (tmp & 0xF)
-        tmp >>= 4
-    bitset >>= 1  # exclude empty tile 0
-    return bitset.bit_count()
-
-
 def evaluate_bitboard(bb: int) -> float:
     """Fast heuristic score of a 4x4 bitboard (higher is better)."""
     ensure_tables()
@@ -265,8 +255,3 @@ def evaluate_bitboard(bb: int) -> float:
         + _HEUR_SCORE_TABLE[(t >> 32) & ROW_MASK]
         + _HEUR_SCORE_TABLE[(t >> 48) & ROW_MASK]
     )
-
-
-def evaluate_board(board: Board) -> float:
-    """Evaluate a 4x4 list-of-lists board using the fast bitboard heuristic."""
-    return evaluate_bitboard(board_to_bitboard(board))
