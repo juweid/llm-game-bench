@@ -8,8 +8,28 @@ A multi-game benchmarking workbench for evaluating classical solvers, **Decision
 | :--- | :--- | :--- | :--- |
 | **`2048`** | `4×4` sliding-tile puzzle with seeded spawns | `heuristic-2048` (1-ply), `expectimax-2048` (search) | Arrow keys / `W/A/S/D` |
 | **`snake`** | `8×8` Snake with deterministic apple spawns | `bfs-snake` (Safe BFS with tail-reachability check) | Real-time Arrows / `W/A/S/D`, `Space` to pause |
-| **`minesweeper`** | `9×9`, 10 mines, first-click safe, reveal-only | `constraint-minesweeper` (subset deduction + exact component probabilities) | Left-click to reveal, Right-click to flag |
+| **`minesweeper`** | `9×9`, 10 mines, pre-opened no-guess boards, reveal-only | `constraint-minesweeper` (subset deduction + exact component probabilities) | Left-click to reveal, Right-click to flag |
 | **`match3`** | `6×6`, 5 color+shape gems, 25 moves, chain cascades | `lookahead-match3` (fair 2-ply gravity lookahead) | Click 2 adjacent gems to swap, Right-click/`Esc` to cancel |
+
+## Benchmarks
+
+All charts below use **5 fixed seeds (`0..4`)**, the **`minimal` prompt**, **`legal` action space**, and all three observation modes (`text`, `json`, `image`), with bars showing mean score, white dots showing individual seeds, and right-hand columns listing `AVG`, `BEST`, mean latency, and cost per 100 turns (`$/100T`).
+
+### 2048
+
+![2048 Benchmark — Score, Latency & Cost by Model & Mode](docs/benchmarks/2048.png)
+
+### Snake
+
+![Snake Benchmark — Score, Latency & Cost by Model & Mode](docs/benchmarks/snake.png)
+
+### Match-3
+
+![Match-3 Benchmark — Score, Latency & Cost by Model & Mode](docs/benchmarks/match3.png)
+
+### Minesweeper
+
+*Chart omitted:* Single-pass System-1 Decision Models perform very poorly on Minesweeper with `minimal` prompting (all 10 tested models scored below `Random (26)`).
 
 ## Quickstart
 
@@ -47,11 +67,15 @@ uv run llm-game-bench bench --game snake --agents random bfs-snake --seeds 5
 uv run llm-game-bench bench --game minesweeper --agents random constraint-minesweeper --seeds 10
 uv run llm-game-bench bench --game match3 --agents random lookahead-match3 --seeds 10
 
-# Decision Models & Reasoning LLMs:
-uv run llm-game-bench bench --game 2048 --agents decision-gemini --prompt-variant corner-tl --observation-mode text --seeds 3
-uv run llm-game-bench bench --game minesweeper --agents decision-gemini --prompt-variant scored-frontier-mine --observation-mode image --image-detail low --seeds 3
-uv run llm-game-bench bench --game match3 --agents decision-gemini --prompt-variant factored --invalid-policy prob_fallback --seeds 3
-uv run llm-game-bench bench --game minesweeper --agents llm:bifrost:openai/gpt-5.4-mini --reasoning-effort low --seeds 1 --max-turns 30
+# Multi-mode parallel benchmark with resume & automatic chart/report generation:
+uv run llm-game-bench bench --game 2048 --agents all-decision --prompt-variant minimal --observation-modes text json image --seeds 5 --workers 10 --resume --output-dir runs/2048_decisions
+uv run llm-game-bench bench --game match3 --agents llm-gemini-3-5-flash-lite --prompt-variant minimal --observation-modes text json image --reasoning-efforts low medium --seeds 5 --workers 15 --resume --output-dir runs/match3_decisions
+
+# Regenerate report.md, results.csv, and charts/score_by_mode.png from saved runs:
+uv run llm-game-bench report runs/match3_decisions --game match3
+
+# Export any logged run as an animated replay GIF:
+uv run llm-game-bench gif runs/<experiment>/<run_id> --fps 12 --size 384
 ```
 
 ## Settings & Strategies
@@ -118,6 +142,6 @@ uv run pytest
 - `src/llm_game_bench/core/` — Game-agnostic interfaces (`Game`, `Agent`, `Registry`, `MatchRunner`, telemetry models)
 - `src/llm_game_bench/games/` — Game engines (`game_2048/`, `snake/`, `minesweeper/`, `match3/`)
 - `src/llm_game_bench/agents/` — `HumanAgent`, `RandomAgent`, classical `solvers/`, and `llm/` (agents, decision planners, providers, prompts, board image renderers, TOML config loader)
-- `src/llm_game_bench/benchmark/` — JSONL turn logger and multi-seed metric aggregation
+- `src/llm_game_bench/benchmark/` — JSONL turn logger, parallel/resumable multi-mode suite, metric aggregation, SVG/PNG chart renderer (`charts.py`), and animated GIF replay exporter (`replay.py`)
 - `src/llm_game_bench/gui/` — PySide6 desktop workbench (`WorkbenchWindow` and per-game `widgets/`)
 - `src/llm_game_bench/bootstrap.py` — Wires games, solvers, prompts, renderers, and presets
