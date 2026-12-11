@@ -328,6 +328,16 @@ def load_provider_config(
     )
 
 
+def _optional_float(cfg: dict[str, Any], key: str) -> float | None:
+    raw = cfg.get(key)
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if val >= 0.0 else None
+    return None
+
+
 @dataclass(frozen=True)
 class DecisionModelPreset:
     """Named preset mapping a short CLI alias to a `(provider, model)` pair."""
@@ -338,6 +348,8 @@ class DecisionModelPreset:
     model: str
     description: str = ""
     supports_images: bool | None = None
+    input_cost_per_1m: float | None = None
+    output_cost_per_1m: float | None = None
 
 
 def default_decision_provider(models_file: str | Path | None = None) -> str:
@@ -415,6 +427,8 @@ def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
         supports_images = (
             raw_supports_images if isinstance(raw_supports_images, bool) else None
         )
+        input_cost_per_1m = _optional_float(cfg, "input_cost_per_1m")
+        output_cost_per_1m = _optional_float(cfg, "output_cost_per_1m")
         loaded.append(
             DecisionModelPreset(
                 alias=str(alias).strip(),
@@ -423,6 +437,8 @@ def _load_toml_presets(path: Path) -> list[DecisionModelPreset]:
                 model=model,
                 description=description,
                 supports_images=supports_images,
+                input_cost_per_1m=input_cost_per_1m,
+                output_cost_per_1m=output_cost_per_1m,
             )
         )
     return loaded
@@ -487,6 +503,8 @@ class LLMModelPreset:
     supports_reasoning: bool | None = None
     reasoning_efforts: tuple[str, ...] = ()
     supports_structured_output: bool = True
+    input_cost_per_1m: float | None = None
+    output_cost_per_1m: float | None = None
 
 
 def default_llm_provider(models_file: str | Path | None = None) -> str:
@@ -555,6 +573,8 @@ def _load_toml_llm_presets(path: Path) -> list[LLMModelPreset]:
         supports_structured_output = (
             raw_struct if isinstance(raw_struct, bool) else True
         )
+        input_cost_per_1m = _optional_float(cfg, "input_cost_per_1m")
+        output_cost_per_1m = _optional_float(cfg, "output_cost_per_1m")
         loaded.append(
             LLMModelPreset(
                 alias=str(alias).strip(),
@@ -566,6 +586,8 @@ def _load_toml_llm_presets(path: Path) -> list[LLMModelPreset]:
                 supports_reasoning=supports_reasoning,
                 reasoning_efforts=efforts,
                 supports_structured_output=supports_structured_output,
+                input_cost_per_1m=input_cost_per_1m,
+                output_cost_per_1m=output_cost_per_1m,
             )
         )
     return loaded
@@ -615,6 +637,20 @@ def load_llm_presets(models_file: str | Path | None = None) -> list[LLMModelPres
         )
 
     return list(presets_by_alias.values())
+
+
+def resolve_decision_preset(
+    presets: list[DecisionModelPreset],
+    provider: str,
+    model: str,
+) -> DecisionModelPreset | None:
+    """Return the matching `DecisionModelPreset` for `(provider, model)`, or `None`."""
+    prov = provider.strip().lower()
+    mod = model.strip()
+    for preset in presets:
+        if preset.provider == prov and preset.model == mod:
+            return preset
+    return None
 
 
 def resolve_llm_preset(

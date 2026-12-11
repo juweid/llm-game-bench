@@ -228,6 +228,14 @@ class OpenAIResponsesProvider:
         )
 
         metadata: dict[str, JsonValue] = {}
+        usage_obj = getattr(response, "usage", None)
+        if usage_obj is not None:
+            usage_extra: dict[str, Any] = getattr(usage_obj, "model_extra", None) or {}
+            raw_cost = getattr(usage_obj, "cost", None)
+            if raw_cost is None:
+                raw_cost = usage_extra.get("cost")
+            if isinstance(raw_cost, (int, float)):
+                metadata["cost"] = float(raw_cost)
         status = getattr(response, "status", None)
         if isinstance(status, str):
             metadata["status"] = status

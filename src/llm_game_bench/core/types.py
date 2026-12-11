@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 
 from pydantic import BaseModel, Field, JsonValue
 
 type MetricValue = int | float | bool | str
+type RunStatus = Literal["ok", "unsupported", "error"]
 
 
 def utc_now_iso() -> str:
@@ -44,6 +46,7 @@ class AgentResponse(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     reasoning_tokens: int = 0
+    cost_usd: float = 0.0
     invalid_attempts: int = 0
     used_fallback: bool = False
     forfeit: bool = False
@@ -67,6 +70,7 @@ class TurnRecord(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     reasoning_tokens: int = 0
+    cost_usd: float = 0.0
     invalid_attempts: int = 0
     used_fallback: bool = False
     forfeit: bool = False
@@ -97,5 +101,8 @@ class RunSummary(BaseModel):
     total_input_tokens: int = 0
     total_output_tokens: int = 0
     total_reasoning_tokens: int = 0
+    total_cost_usd: float = 0.0
+    status: RunStatus = "ok"
+    error: str | None = None
     agent_config: dict[str, MetricValue] = Field(default_factory=dict)
     game_metrics: dict[str, MetricValue] = Field(default_factory=dict)

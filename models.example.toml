@@ -52,6 +52,8 @@ model = "gemini/gemini-decision-1"
 display_name = "Decision (gemini-decision-1 via Bifrost)"
 description = "Google Gemini Decision 1 routed through Bifrost /v1/decisions."
 supports_images = true
+input_cost_per_1m = 0.10
+output_cost_per_1m = 0.0
 
 [decision.decision-gemini-direct]
 provider = "gemini"

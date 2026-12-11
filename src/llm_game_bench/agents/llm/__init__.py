@@ -19,6 +19,7 @@ from llm_game_bench.agents.llm.config import (
     load_provider_config,
     load_providers,
     parse_agent_spec,
+    resolve_decision_preset,
     resolve_llm_preset,
     resolve_preset_supports_images,
 )

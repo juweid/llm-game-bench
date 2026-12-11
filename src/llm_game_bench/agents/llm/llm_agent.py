@@ -31,6 +31,7 @@ from llm_game_bench.agents.llm.renderers.base import (
     ImageDetail,
     RendererRegistry,
 )
+from llm_game_bench.agents.llm.retry import call_with_retry, estimate_cost_usd
 from llm_game_bench.core.agent import Agent
 from llm_game_bench.core.game import Game
 from llm_game_bench.core.types import AgentResponse, MetricValue
@@ -160,6 +161,11 @@ class LLMAgent(Agent):
         supports_images: bool | None = None,
         supports_reasoning: bool | None = None,
         allowed_reasoning_efforts: tuple[str, ...] = (),
+        input_cost_per_1m: float | None = None,
+        output_cost_per_1m: float | None = None,
+        api_max_retries: int = 5,
+        api_retry_base_s: float = 2.0,
+        api_retry_max_s: float = 60.0,
         seed: int | None = None,
         agent_name: str = "llm",
         display_name: str | None = None,
@@ -223,6 +229,11 @@ class LLMAgent(Agent):
         self.structured_output = structured_output
         self.max_output_tokens = max_output_tokens
         self.temperature = temperature
+        self.input_cost_per_1m = input_cost_per_1m
+        self.output_cost_per_1m = output_cost_per_1m
+        self.api_max_retries = max(0, int(api_max_retries))
+        self.api_retry_base_s = max(0.0, float(api_retry_base_s))
+        self.api_retry_max_s = max(self.api_retry_base_s, float(api_retry_max_s))
         self._base_seed = seed
         self._rng = random.Random(seed)
 
@@ -295,6 +306,7 @@ class LLMAgent(Agent):
         total_input_tokens = 0
         total_output_tokens = 0
         total_reasoning_tokens = 0
+        total_cost_usd = 0.0
         invalid_attempts = 0
         last_result: LLMResult | None = None
 
@@ -316,12 +328,29 @@ class LLMAgent(Agent):
                 max_output_tokens=self.max_output_tokens,
                 temperature=self.temperature,
             )
-            result = self.provider.generate(request)
+            result = call_with_retry(
+                lambda req=request: self.provider.generate(req),
+                max_retries=self.api_max_retries,
+                base_delay_s=self.api_retry_base_s,
+                max_delay_s=self.api_retry_max_s,
+            )
             last_result = result
             total_latency_ms += result.latency_ms
             total_input_tokens += result.input_tokens
             total_output_tokens += result.output_tokens
             total_reasoning_tokens += result.reasoning_tokens
+            raw_reported_cost = result.metadata.get("cost")
+            total_cost_usd += estimate_cost_usd(
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+                input_cost_per_1m=self.input_cost_per_1m,
+                output_cost_per_1m=self.output_cost_per_1m,
+                reported_cost=(
+                    float(raw_reported_cost)
+                    if isinstance(raw_reported_cost, (int, float))
+                    else None
+                ),
+            )
 
             raw_action = extract_raw_action_candidate(result.text, game, candidates)
             canonical = (
@@ -349,6 +378,7 @@ class LLMAgent(Agent):
                     input_tokens=total_input_tokens,
                     output_tokens=total_output_tokens,
                     reasoning_tokens=total_reasoning_tokens,
+                    cost_usd=round(total_cost_usd, 8),
                     invalid_attempts=invalid_attempts,
                     used_fallback=False,
                     forfeit=False,
@@ -388,6 +418,7 @@ class LLMAgent(Agent):
                 input_tokens=total_input_tokens,
                 output_tokens=total_output_tokens,
                 reasoning_tokens=total_reasoning_tokens,
+                cost_usd=round(total_cost_usd, 8),
                 invalid_attempts=invalid_attempts,
                 used_fallback=True,
                 forfeit=False,
@@ -403,6 +434,7 @@ class LLMAgent(Agent):
             input_tokens=total_input_tokens,
             output_tokens=total_output_tokens,
             reasoning_tokens=total_reasoning_tokens,
+            cost_usd=round(total_cost_usd, 8),
             invalid_attempts=invalid_attempts,
             used_fallback=False,
             forfeit=True,

@@ -30,6 +30,7 @@ def make_run_id(
     seed: int | None,
     *,
     model_name: str | None = None,
+    tag: str | None = None,
 ) -> str:
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")[:19]
     seed_part = f"seed{seed}" if seed is not None else "rand"
@@ -38,7 +39,8 @@ def make_run_id(
         short_model = model_name.split("/")[-1].replace(":", "_").replace(" ", "_")
         if short_model and short_model not in safe_agent:
             safe_agent = f"{safe_agent}_{short_model}"
-    return f"{ts}_{game_name}_{safe_agent}_{seed_part}"
+    tag_part = f"_{tag.replace('/', '_').replace(' ', '_')}" if tag else ""
+    return f"{ts}_{game_name}_{safe_agent}{tag_part}_{seed_part}"
 
 
 def compute_percentile(values: list[float], pct: float) -> float:
@@ -93,6 +95,7 @@ def apply_turn(
         input_tokens=response.input_tokens,
         output_tokens=response.output_tokens,
         reasoning_tokens=response.reasoning_tokens,
+        cost_usd=round(response.cost_usd, 8),
         invalid_attempts=response.invalid_attempts,
         used_fallback=response.used_fallback,
         forfeit=is_forfeit,
@@ -140,6 +143,7 @@ def build_run_summary(
         total_input_tokens=sum(t.input_tokens for t in turns),
         total_output_tokens=sum(t.output_tokens for t in turns),
         total_reasoning_tokens=sum(t.reasoning_tokens for t in turns),
+        total_cost_usd=round(sum(t.cost_usd for t in turns), 8),
         agent_config=agent.get_config(),
         game_metrics=game.get_metrics(),
     )
@@ -162,11 +166,20 @@ class MatchRunner:
     def run(self, game: Game, agent: Agent, seed: int | None = None) -> RunSummary:
         started_at = utc_now_iso()
         game.reset(seed=seed)
+        agent_cfg = agent.get_config()
+        obs_mode = agent_cfg.get("observation_mode")
+        effort = agent_cfg.get("reasoning_effort")
+        tag_parts: list[str] = []
+        if isinstance(obs_mode, str) and obs_mode:
+            tag_parts.append(obs_mode)
+        if isinstance(effort, str) and effort and effort != "default":
+            tag_parts.append(effort)
         run_id = make_run_id(
             game.name,
             agent.name,
             seed,
             model_name=agent.model_name,
+            tag="_".join(tag_parts) if tag_parts else None,
         )
 
         if self.logger is not None:

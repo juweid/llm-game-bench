@@ -247,6 +247,14 @@ class OpenAIDecisionProvider:
         input_tokens, output_tokens = extract_decision_usage(decision.usage)
 
         metadata: dict[str, JsonValue] = {}
+        usage_obj = getattr(decision, "usage", None)
+        if usage_obj is not None:
+            usage_extra: dict[str, Any] = getattr(usage_obj, "model_extra", None) or {}
+            raw_cost = getattr(usage_obj, "cost", None)
+            if raw_cost is None:
+                raw_cost = usage_extra.get("cost")
+            if isinstance(raw_cost, (int, float)):
+                metadata["cost"] = float(raw_cost)
         extra_fields = getattr(decision, "extra_fields", None)
         if isinstance(extra_fields, dict):
             upstream = extra_fields.get("upstream_latency")
@@ -255,6 +263,9 @@ class OpenAIDecisionProvider:
             provider_name = extra_fields.get("provider")
             if isinstance(provider_name, str):
                 metadata["gateway_provider"] = provider_name
+            extra_cost = extra_fields.get("cost")
+            if "cost" not in metadata and isinstance(extra_cost, (int, float)):
+                metadata["cost"] = float(extra_cost)
 
         answers: dict[str, DecisionAnswer] = {}
         raw_answers = list(getattr(decision, "answers", None) or [])

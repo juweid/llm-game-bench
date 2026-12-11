@@ -1,4 +1,4 @@
-"""Command-line interface for llm-game-bench (`gui`, `bench`, `list`)."""
+"""Command-line interface for llm-game-bench (`gui`, `bench`, `report`, `list`)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from llm_game_bench.agents.llm.config import (
     load_llm_presets,
     load_providers,
     parse_agent_spec,
+    resolve_decision_preset,
     resolve_llm_preset,
     resolve_preset_supports_images,
 )
@@ -21,7 +22,13 @@ from llm_game_bench.agents.llm.renderers import (
     DEFAULT_IMAGE_SIZE,
     SUPPORTED_IMAGE_DETAILS,
 )
-from llm_game_bench.benchmark import format_summary_table, run_benchmark_suite
+from llm_game_bench.benchmark import (
+    aggregate_summaries,
+    format_summary_table,
+    load_run_summaries,
+    run_benchmark_suite,
+    write_benchmark_reports,
+)
 from llm_game_bench.bootstrap import build_default_registry
 from llm_game_bench.core.registry import Registry
 
@@ -73,8 +80,44 @@ def _agent_kind(spec_name: str, reg: Registry) -> str:
     return spec.kind
 
 
+def _expand_agent_specs(raw_agents: list[str], reg: Registry) -> list[str]:
+    expanded: list[str] = []
+    for item in raw_agents:
+        if item == "all-decision":
+            expanded.extend(
+                spec.name
+                for spec in reg.list_agents(include_presets=True)
+                if spec.is_preset and spec.kind == "decision"
+            )
+        elif item == "all-llm":
+            expanded.extend(
+                spec.name
+                for spec in reg.list_agents(include_presets=True)
+                if spec.is_preset and spec.kind == "llm"
+            )
+        else:
+            expanded.append(item)
+    return list(dict.fromkeys(expanded))
+
+
 def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
     seeds = args.seed_list if args.seed_list else list(range(args.seeds))
+    resolved_agents = _expand_agent_specs(args.agents, reg)
+    if not resolved_agents:
+        print("No agents matched the requested --agents selection.", file=sys.stderr)
+        return 1
+
+    obs_modes = (
+        list(dict.fromkeys(args.observation_modes))
+        if args.observation_modes
+        else [args.observation_mode]
+    )
+    efforts = (
+        list(dict.fromkeys(args.reasoning_efforts))
+        if args.reasoning_efforts
+        else ([args.reasoning_effort] if args.reasoning_effort != "default" else None)
+    )
+
     agent_kwargs: dict[str, dict[str, Any]] = {}
     if args.expectimax_depth is not None:
         agent_kwargs["expectimax-2048"] = {"depth": args.expectimax_depth}
@@ -82,14 +125,15 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
     base_shared_opts: dict[str, Any] = {
         "action_space": args.action_space,
         "max_retries": args.max_retries,
+        "api_max_retries": args.api_max_retries,
         "prompt_variant": args.prompt_variant,
-        "observation_mode": args.observation_mode,
+        "observation_mode": obs_modes[0],
         "image_detail": args.image_detail,
         "image_size": args.image_size,
     }
     decision_presets = load_decision_presets()
     llm_presets = load_llm_presets()
-    for raw_spec in args.agents:
+    for raw_spec in resolved_agents:
         base_name, parsed_kwargs = parse_agent_spec(raw_spec)
         kind = _agent_kind(base_name, reg)
         if kind == "decision":
@@ -101,10 +145,19 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
                 prov = parsed_kwargs.get("provider_name") or args.provider or "bifrost"
                 mod = parsed_kwargs.get("model") or ""
                 if mod:
-                    supports = resolve_preset_supports_images(decision_presets, prov, mod)
-                    if supports is not None:
-                        opts["supports_images"] = supports
-            agent_kwargs[base_name] = opts
+                    preset = resolve_decision_preset(decision_presets, prov, mod)
+                    if preset is not None:
+                        if preset.supports_images is not None:
+                            opts["supports_images"] = preset.supports_images
+                        if preset.input_cost_per_1m is not None:
+                            opts["input_cost_per_1m"] = preset.input_cost_per_1m
+                        if preset.output_cost_per_1m is not None:
+                            opts["output_cost_per_1m"] = preset.output_cost_per_1m
+                    else:
+                        supports = resolve_preset_supports_images(decision_presets, prov, mod)
+                        if supports is not None:
+                            opts["supports_images"] = supports
+            agent_kwargs[raw_spec] = opts
         elif kind == "llm":
             opts = dict(base_shared_opts)
             opts["on_invalid_exhausted"] = (
@@ -128,20 +181,42 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
                     if preset.reasoning_efforts:
                         opts["allowed_reasoning_efforts"] = preset.reasoning_efforts
                     opts["structured_output"] = preset.supports_structured_output
-            agent_kwargs[base_name] = opts
+                    if preset.input_cost_per_1m is not None:
+                        opts["input_cost_per_1m"] = preset.input_cost_per_1m
+                    if preset.output_cost_per_1m is not None:
+                        opts["output_cost_per_1m"] = preset.output_cost_per_1m
+            agent_kwargs[raw_spec] = opts
 
+    effort_banner = f" | efforts={efforts}" if efforts else ""
     print(
-        f"Running benchmark | game={args.game} | agents={args.agents} | "
-        f"seeds={seeds} | save_logs={not args.no_logs}"
+        f"Running benchmark | game={args.game} | agents={resolved_agents} | "
+        f"modes={obs_modes}{effort_banner} | seeds={seeds} | workers={args.workers} | "
+        f"resume={args.resume} | save_logs={not args.no_logs}",
+        flush=True,
     )
 
     def _on_done(summary):
         label = f"{summary.agent} ({summary.model})" if summary.model else summary.agent
+        mode = summary.agent_config.get("observation_mode")
+        effort = summary.agent_config.get("reasoning_effort")
+        mode_part = f" | {mode}" if isinstance(mode, str) and mode else ""
+        if isinstance(effort, str) and effort and effort != "default":
+            mode_part += f"/{effort}"
+        if summary.status != "ok":
+            seed_part = f"seed={summary.seed}" if summary.seed is not None else "all seeds"
+            err = " ".join((summary.error or "").splitlines())[:120]
+            print(
+                f"  [{label:30s}{mode_part} | {seed_part}] {summary.status.upper()}: {err}",
+                flush=True,
+            )
+            return
+
         tokens = summary.total_input_tokens + summary.total_output_tokens
         rtok = summary.total_reasoning_tokens
         tok_part = f" | tok={tokens:,}" if tokens > 0 else ""
         if rtok > 0:
             tok_part += f" (rtok={rtok:,})"
+        cost_part = f" | ${summary.total_cost_usd:.5f}" if summary.total_cost_usd > 0 else ""
         metric_part = ""
         if "max_tile" in summary.game_metrics:
             metric_part = f" | max_tile={summary.game_metrics['max_tile']!s:4s}"
@@ -149,24 +224,75 @@ def _cmd_bench(args: argparse.Namespace, reg: Registry) -> int:
             first_key, first_val = next(iter(summary.game_metrics.items()))
             metric_part = f" | {first_key}={first_val}"
         print(
-            f"  [{label:30s} | seed={summary.seed}] "
+            f"  [{label:30s}{mode_part} | seed={summary.seed}] "
             f"score={summary.final_score:6,}{metric_part} | "
-            f"turns={summary.total_turns:4d} | avg={summary.avg_latency_ms:6.2f}ms{tok_part}"
+            f"turns={summary.total_turns:4d} | avg={summary.avg_latency_ms:6.1f}ms{tok_part}{cost_part}",
+            flush=True,
+        )
+
+    def _on_skip(summary):
+        label = f"{summary.agent} ({summary.model})" if summary.model else summary.agent
+        mode = summary.agent_config.get("observation_mode")
+        effort = summary.agent_config.get("reasoning_effort")
+        mode_part = f" | {mode}" if isinstance(mode, str) and mode else ""
+        if isinstance(effort, str) and effort and effort != "default":
+            mode_part += f"/{effort}"
+        seed_part = f"seed={summary.seed}" if summary.seed is not None else "all seeds"
+        print(
+            f"  [{label:30s}{mode_part} | {seed_part}] SKIPPED (resumed {summary.status})",
+            flush=True,
         )
 
     _, aggregates = run_benchmark_suite(
         game_name=args.game,
-        agent_names=args.agents,
+        agent_names=resolved_agents,
         seeds=seeds,
         output_dir=args.output_dir,
         save_logs=not args.no_logs,
         max_turns=args.max_turns,
         agent_kwargs=agent_kwargs,
+        observation_modes=obs_modes,
+        reasoning_efforts=efforts,
+        workers=args.workers,
+        resume=args.resume,
+        continue_on_error=not args.fail_fast,
+        use_process_pool_for_classical=True,
         on_run_complete=_on_done,
+        on_run_skipped=_on_skip,
         registry=reg,
     )
-    print("\nSummary:")
+    print("\nSummary (this run):")
     print(format_summary_table(aggregates))
+
+    if not args.no_logs:
+        all_summaries = load_run_summaries(args.output_dir, game=args.game, deduplicate=True)
+        if all_summaries:
+            md_path, csv_path = write_benchmark_reports(
+                all_summaries,
+                args.output_dir,
+                game=args.game,
+            )
+            print(
+                f"\nUpdated combined reports in {args.output_dir}: "
+                f"{md_path.name}, {csv_path.name}, charts/*.png"
+            )
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    summaries = load_run_summaries(args.input_dir, game=args.game, deduplicate=True)
+    if not summaries:
+        print(f"No summary.json files found in {args.input_dir}.", file=sys.stderr)
+        return 1
+    aggregates = aggregate_summaries(summaries)
+    print(format_summary_table(aggregates))
+    if not args.no_write:
+        md_path, csv_path = write_benchmark_reports(
+            summaries,
+            args.input_dir,
+            game=args.game,
+        )
+        print(f"\nWrote {md_path}, {csv_path}, and charts/*.png")
     return 0
 
 
@@ -283,7 +409,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--observation-mode",
         choices=list(SUPPORTED_OBSERVATION_MODES),
         default="text",
-        help="Observation modality for Decision/LLM agents: text, json, or image (default: text).",
+        help="Single observation modality for Decision/LLM agents: text, json, or image (default: text).",
+    )
+    bench_p.add_argument(
+        "--observation-modes",
+        nargs="+",
+        choices=list(SUPPORTED_OBSERVATION_MODES),
+        default=None,
+        help="Sweep multiple observation modalities (e.g. --observation-modes text json image).",
     )
     bench_p.add_argument(
         "--image-detail",
@@ -304,6 +437,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reasoning effort for `/v1/responses` LLM agents (default: model default).",
     )
     bench_p.add_argument(
+        "--reasoning-efforts",
+        nargs="+",
+        choices=["default", *SUPPORTED_REASONING_EFFORTS],
+        default=None,
+        help="Sweep multiple reasoning efforts for `/v1/responses` LLM agents (e.g. --reasoning-efforts minimal low).",
+    )
+    bench_p.add_argument(
         "--max-output-tokens",
         type=int,
         default=None,
@@ -315,8 +455,42 @@ def build_parser() -> argparse.ArgumentParser:
         default=3,
         help="Max corrective retries on illegal/refused decision answers (default: 3).",
     )
+    bench_p.add_argument(
+        "--api-max-retries",
+        type=int,
+        default=5,
+        help="Max exponential-backoff retries on transient API errors / HTTP 429 rate limits (default: 5).",
+    )
+    bench_p.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of parallel seed/job worker threads (default: 1).",
+    )
+    bench_p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip (agent, mode, seed) runs already completed in --output-dir; retry prior errors.",
+    )
+    bench_p.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Abort the benchmark immediately on the first error instead of recording and continuing.",
+    )
     bench_p.add_argument("--output-dir", default="runs", help="Directory for JSONL logs.")
     bench_p.add_argument("--no-logs", action="store_true", help="Disable writing runs/ JSONL files.")
+
+    report_p = sub.add_parser(
+        "report",
+        help="Aggregate all saved summary.json runs in a directory into a table, report.md, and results.csv.",
+    )
+    report_p.add_argument("input_dir", help="Experiment runs directory containing */summary.json.")
+    report_p.add_argument("--game", default=None, help="Optional game filter (e.g. 2048).")
+    report_p.add_argument(
+        "--no-write",
+        action="store_true",
+        help="Print table to stdout without writing report.md / results.csv.",
+    )
 
     sub.add_parser("list", help="List all registered games, agents, and decision presets.")
     return parser
@@ -328,6 +502,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         # Default to launching the GUI when called with no arguments
         args = parser.parse_args(["gui"])
+
+    if args.command == "report":
+        return _cmd_report(args)
 
     reg = build_default_registry()
     if args.command == "list":
