@@ -117,7 +117,7 @@ class WorkbenchWindow(QMainWindow):
         initial_image_detail: str = DEFAULT_IMAGE_DETAIL,
         initial_image_size: int = DEFAULT_IMAGE_SIZE,
         initial_reasoning_effort: str | None = None,
-        runs_dir: str | Path = "runs",
+        runs_dir: str | Path = "runs/gui",
         registry: Registry | None = None,
         ui_registry: BoardWidgetRegistry | None = None,
         prompt_registry: PromptRegistry | None = None,
@@ -390,7 +390,7 @@ class WorkbenchWindow(QMainWindow):
         self.rand_seed_btn.clicked.connect(self._randomize_seed)
         cfg_grid.addWidget(self.rand_seed_btn, 9, 2)
 
-        self.save_logs_chk = QCheckBox("Save JSONL logs to runs/")
+        self.save_logs_chk = QCheckBox("Save JSONL logs to runs/gui/")
         self.save_logs_chk.setChecked(True)
         cfg_grid.addWidget(self.save_logs_chk, 10, 0, 1, 3)
 

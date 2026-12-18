@@ -167,7 +167,7 @@ def launch_gui(
     image_detail: str = "low",
     image_size: int = 288,
     reasoning_effort: str | None = None,
-    runs_dir: str | Path = "runs",
+    runs_dir: str | Path = "runs/gui",
     registry: Registry | None = None,
     ui_registry: BoardWidgetRegistry | None = None,
 ) -> int:

@@ -374,7 +374,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Initial reasoning effort for LLM Agent (default: model default).",
     )
     gui_p.add_argument("--seed", type=int, default=42, help="Initial RNG seed (default: 42).")
-    gui_p.add_argument("--output-dir", default="runs", help="Directory for JSONL logs.")
+    gui_p.add_argument(
+        "--output-dir", default="runs/gui", help="Directory for JSONL logs (default: runs/gui)."
+    )
 
     bench_p = sub.add_parser("bench", help="Run headless multi-seed benchmarks.")
     bench_p.add_argument("--game", default="2048", help="Game name (default: 2048).")
